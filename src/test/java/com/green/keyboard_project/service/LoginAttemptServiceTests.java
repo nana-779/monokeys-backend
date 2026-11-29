@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -76,6 +77,29 @@ class LoginAttemptServiceTests {
     @Test
     void emailIsComparedIgnoringCaseAndSpaces() {
         failTimes("Lock@Example.com ", 5);
+        assertThatThrownBy(() -> service.checkNotLocked(EMAIL)).isInstanceOf(TooManyLoginAttemptsException.class);
+    }
+
+    @Test
+    void keepsAtMostMaxEntriesEvenWithManyFakeEmails() {
+        // 가짜 이메일을 상한보다 많이 보내도 기록 수는 상한을 넘지 않음 (메모리 고갈 방지)
+        for (int i = 0; i < LoginAttemptService.MAX_ENTRIES + 100; i++) {
+            service.recordFailure("fake" + i + "@example.com");
+        }
+        assertThat(service.size()).isEqualTo(LoginAttemptService.MAX_ENTRIES);
+    }
+
+    @Test
+    void recentlyUsedEmailSurvivesWhenOldEntriesAreRemoved() {
+        // 공격받는 이메일은 계속 시도되어 최근 기록으로 남고, 오래된 가짜 이메일이 먼저 지워짐
+        failTimes(EMAIL, 4);
+        for (int i = 0; i < LoginAttemptService.MAX_ENTRIES - 1; i++) {
+            service.recordFailure("fake" + i + "@example.com");
+        }
+        service.recordFailure(EMAIL); // 5번째 실패 → 잠금, 가장 최근 기록이 됨
+        for (int i = 0; i < 100; i++) {
+            service.recordFailure("more" + i + "@example.com");
+        }
         assertThatThrownBy(() -> service.checkNotLocked(EMAIL)).isInstanceOf(TooManyLoginAttemptsException.class);
     }
 }
