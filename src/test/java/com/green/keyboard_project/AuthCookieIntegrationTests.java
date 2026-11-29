@@ -148,4 +148,13 @@ class AuthCookieIntegrationTests {
   // 새 Refresh Token으로는 다시 재발급 가능
   mvc.perform(post("/api/auth/refresh").cookie(newCookies)).andExpect(status().isNoContent());
  }
+ @Test void rotateSucceedsOnlyOnceForSameOldToken()throws Exception{
+  // 같은 옛 토큰으로 교체를 두 번 시도하면 첫 번째만 성공 (동시 재발급 시 하나만 성공하는 것과 같은 상황)
+  String email="rotate-once@example.com";signup(email);var cookies=login(email);
+  String refresh=java.util.Arrays.stream(cookies).filter(c->c.getName().equals("refresh_token")).findFirst().orElseThrow().getValue();
+  String oldHash=com.green.keyboard_project.security.TokenHasher.sha256(refresh);
+  var expiresAt=java.time.LocalDateTime.now().plusDays(7);
+  assertThat(tokens.rotate(oldHash,"a".repeat(64),expiresAt)).isEqualTo(1);
+  assertThat(tokens.rotate(oldHash,"b".repeat(64),expiresAt)).isZero();
+ }
 }

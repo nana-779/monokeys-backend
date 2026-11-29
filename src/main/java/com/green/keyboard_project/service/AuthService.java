@@ -108,7 +108,8 @@ public class AuthService {
             throw new UnauthenticatedException(LOGIN_REQUIRED);
         }
 
-        RefreshToken saved = refreshTokenRepository.findByTokenHash(TokenHasher.sha256(refreshToken))
+        String oldHash = TokenHasher.sha256(refreshToken);
+        RefreshToken saved = refreshTokenRepository.findByTokenHash(oldHash)
                 .orElseThrow(() -> new UnauthenticatedException(LOGIN_REQUIRED));
         if (saved.getExpiresAt().isBefore(LocalDateTime.now())) {
             throw new UnauthenticatedException(LOGIN_REQUIRED);
@@ -118,9 +119,14 @@ public class AuthService {
         String newAccessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
         String newRefreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
 
-        // 같은 행의 해시를 새 토큰 것으로 교체 → 이전 토큰은 DB 해시와 맞지 않아 재사용 불가
-        saved.setTokenHash(TokenHasher.sha256(newRefreshToken));
-        saved.setExpiresAt(LocalDateTime.now().plusNanos(jwtTokenProvider.getRefreshExpirationMs() * 1_000_000));
+        // 옛 해시일 때만 새 해시로 교체 (확인과 교체를 DB 명령 하나로)
+        // → 이전 토큰은 DB 해시와 맞지 않아 재사용 불가, 동시에 들어온 재발급은 하나만 성공
+        LocalDateTime newExpiresAt = LocalDateTime.now().plusNanos(jwtTokenProvider.getRefreshExpirationMs() * 1_000_000);
+        int updated = refreshTokenRepository.rotate(oldHash, TokenHasher.sha256(newRefreshToken), newExpiresAt);
+        if (updated == 0) {
+            // 그 사이 다른 요청이 먼저 교체함 → 이 요청이 만든 새 토큰은 못 쓰므로 실패 처리
+            throw new UnauthenticatedException(LOGIN_REQUIRED);
+        }
 
         return new RefreshResult(newAccessToken, newRefreshToken);
     }
