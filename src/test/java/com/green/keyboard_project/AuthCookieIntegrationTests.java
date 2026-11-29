@@ -133,4 +133,23 @@ class AuthCookieIntegrationTests {
   mvc.perform(delete("/api/users/me").contentType("application/json").content("{\"password\":\"Keyboard123\"}"))
    .andExpect(status().isUnauthorized());
  }
+ @Test void fiveFailedLoginsLockEvenCorrectPasswordWith429()throws Exception{
+  String email="lockout@example.com";signup(email);
+  String wrong="{\"email\":\""+email+"\",\"password\":\"Wrong1234\"}";
+  for(int i=0;i<5;i++){
+   mvc.perform(post("/api/auth/login").contentType("application/json").content(wrong))
+    .andExpect(status().isUnauthorized());
+  }
+  // 5번 틀린 뒤에는 맞는 비밀번호여도 잠겨서 429
+  mvc.perform(post("/api/auth/login").contentType("application/json")
+    .content("{\"email\":\""+email+"\",\"password\":\"Keyboard123\"}"))
+   .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.success").value(false))
+   .andExpect(jsonPath("$.message").value(com.green.keyboard_project.service.LoginAttemptService.LOCKED_MESSAGE));
+  // 가입 안 된 이메일도 똑같이 잠김 (잠금 여부로 가입 여부를 알 수 없게)
+  String unknown="{\"email\":\"nobody-lock@example.com\",\"password\":\"Wrong1234\"}";
+  for(int i=0;i<5;i++){
+   mvc.perform(post("/api/auth/login").contentType("application/json").content(unknown)).andExpect(status().isUnauthorized());
+  }
+  mvc.perform(post("/api/auth/login").contentType("application/json").content(unknown)).andExpect(status().isTooManyRequests());
+ }
 }
