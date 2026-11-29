@@ -42,6 +42,10 @@ public class AuthService {
     public record LoginResult(User user, String accessToken, String refreshToken) {
     }
 
+    // 재발급 결과: 새 Access Token + 새 Refresh Token (rotation)
+    public record RefreshResult(String accessToken, String refreshToken) {
+    }
+
     // AUTH-003 로그인: 회원 조회 → BCrypt 비교 → 탈퇴 여부 확인 → 토큰 발급
     @Transactional
     public LoginResult login(String email, String password) {
@@ -87,9 +91,11 @@ public class AuthService {
         refreshTokenRepository.deleteByTokenHash(TokenHasher.sha256(refreshToken));
     }
 
-    // AUTH-005 재발급: 서명·만료 → DB 해시 일치 → 탈퇴 여부 확인 → 새 Access Token
-    @Transactional(readOnly = true)
-    public String refresh(String refreshToken) {
+    // AUTH-005 재발급: 서명·만료 → DB 해시 일치 → 탈퇴 여부 확인 → 새 Access Token + 새 Refresh Token
+    // Refresh Token rotation: 재발급할 때마다 Refresh Token도 새로 발급하고 DB 해시를 교체해서
+    // 이전 Refresh Token은 더 이상 쓸 수 없게 함 (유출된 토큰을 오래 쓰지 못하게)
+    @Transactional
+    public RefreshResult refresh(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) throw new UnauthenticatedException(LOGIN_REQUIRED);
 
         Claims claims;
@@ -109,7 +115,14 @@ public class AuthService {
         }
 
         User user = getActiveUser(saved.getUser().getUserId());
-        return jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
+        String newAccessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
+        String newRefreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
+
+        // 같은 행의 해시를 새 토큰 것으로 교체 → 이전 토큰은 DB 해시와 맞지 않아 재사용 불가
+        saved.setTokenHash(TokenHasher.sha256(newRefreshToken));
+        saved.setExpiresAt(LocalDateTime.now().plusNanos(jwtTokenProvider.getRefreshExpirationMs() * 1_000_000));
+
+        return new RefreshResult(newAccessToken, newRefreshToken);
     }
 
     // 회원탈퇴 연동: 비밀번호로 가입한 회원인지 확인 (현재는 이메일·비밀번호 가입만 있음)

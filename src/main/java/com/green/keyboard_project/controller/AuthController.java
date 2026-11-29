@@ -62,14 +62,15 @@ public class AuthController {
                 .build();
     }
 
-    // 재발급: 성공 시 새 Access Token 쿠키, 실패 시 401 + 쿠키 만료
+    // 재발급: 성공 시 새 Access Token + 새 Refresh Token 쿠키, 실패 시 401 + 쿠키 만료
     @PostMapping("/refresh")
     public ResponseEntity<ApiResponse<Void>> refresh(
             @CookieValue(name = AuthCookieFactory.REFRESH_COOKIE, required = false) String refreshToken) {
         try {
-            String accessToken = authService.refresh(refreshToken);
+            AuthService.RefreshResult result = authService.refresh(refreshToken);
             return ResponseEntity.noContent()
-                    .header(HttpHeaders.SET_COOKIE, cookieFactory.accessCookie(accessToken).toString())
+                    .header(HttpHeaders.SET_COOKIE, cookieFactory.accessCookie(result.accessToken()).toString())
+                    .header(HttpHeaders.SET_COOKIE, cookieFactory.refreshCookie(result.refreshToken()).toString())
                     .build();
         } catch (UnauthenticatedException e) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
