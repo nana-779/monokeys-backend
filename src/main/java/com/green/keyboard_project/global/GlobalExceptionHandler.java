@@ -50,6 +50,14 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.fail(e.getMessage()));
     }
 
+    // 로그인 실패가 너무 많아 잠시 잠겼을 때 (429)
+    @ExceptionHandler (TooManyLoginAttemptsException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTooManyLoginAttempts(TooManyLoginAttemptsException e) {
+        log.warn(e.getMessage());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(ApiResponse.fail(e.getMessage()));
+    }
+
     // Validator가 입력 검증 과정에서 에러를 발견했을때
     // 뭐때문에 실패했는지 알려주기위해 resultMessage 출력
     @ExceptionHandler (MethodArgumentNotValidException.class)
