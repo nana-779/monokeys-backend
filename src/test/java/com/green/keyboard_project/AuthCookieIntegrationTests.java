@@ -133,4 +133,19 @@ class AuthCookieIntegrationTests {
   mvc.perform(delete("/api/users/me").contentType("application/json").content("{\"password\":\"Keyboard123\"}"))
    .andExpect(status().isUnauthorized());
  }
+ @Test void refreshRotatesRefreshTokenAndRejectsOldOne()throws Exception{
+  String email="rotation@example.com";signup(email);var cookies=login(email);
+  long count=tokens.count();
+  var res=mvc.perform(post("/api/auth/refresh").cookie(cookies)).andExpect(status().isNoContent()).andReturn().getResponse();
+  // 재발급 응답에 Access·Refresh 쿠키가 모두 새로 내려와야 함
+  var headers=res.getHeaders("Set-Cookie");
+  assertThat(headers).hasSize(2).anyMatch(v->v.startsWith("access_token=")).anyMatch(v->v.startsWith("refresh_token="));
+  var newCookies=headers.stream().map(v->{var pair=v.split(";",2)[0].split("=",2);return new Cookie(pair[0],pair[1]);}).toArray(Cookie[]::new);
+  // 회원당 1개 유지: 행이 늘지 않고 해시만 교체됨
+  assertThat(tokens.count()).isEqualTo(count);
+  // 이전 Refresh Token은 더 이상 쓸 수 없음
+  mvc.perform(post("/api/auth/refresh").cookie(cookies)).andExpect(status().isUnauthorized());
+  // 새 Refresh Token으로는 다시 재발급 가능
+  mvc.perform(post("/api/auth/refresh").cookie(newCookies)).andExpect(status().isNoContent());
+ }
 }
