@@ -29,6 +29,7 @@ public class AuthService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
+    private final LoginAttemptService loginAttemptService;
 
     // 없는 이메일일 때도 BCrypt 비교를 해서 응답 시간을 비슷하게 맞추기 위한 가짜 해시
     // (응답 속도 차이로 가입된 이메일을 알아내는 타이밍 공격 방지)
@@ -42,17 +43,23 @@ public class AuthService {
     public record LoginResult(User user, String accessToken, String refreshToken) {
     }
 
-    // AUTH-003 로그인: 회원 조회 → BCrypt 비교 → 탈퇴 여부 확인 → 토큰 발급
+    // AUTH-003 로그인: 잠금 확인 → 회원 조회 → BCrypt 비교 → 탈퇴 여부 확인 → 토큰 발급
     @Transactional
     public LoginResult login(String email, String password) {
+        // 실패가 너무 많아 잠긴 이메일이면 비밀번호 확인 전에 거절 (429)
+        loginAttemptService.checkNotLocked(email);
+
         User user = userRepository.findByEmail(email).orElse(null);
         if (user == null) {
             passwordEncoder.matches(password, dummyHash); // 결과는 버리고 시간만 맞춤
+            loginAttemptService.recordFailure(email);    // 가입 안 된 이메일도 똑같이 셈
             throw new UnauthenticatedException(LOGIN_FAILED);
         }
         if (!passwordEncoder.matches(password, user.getPassword()) || user.isDeleted()) {
+            loginAttemptService.recordFailure(email);
             throw new UnauthenticatedException(LOGIN_FAILED);
         }
+        loginAttemptService.reset(email); // 성공하면 실패 기록 초기화
 
         String accessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
         String refreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
