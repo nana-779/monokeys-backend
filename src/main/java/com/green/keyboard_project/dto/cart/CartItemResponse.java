@@ -26,6 +26,7 @@ public class CartItemResponse {
     private String name;
     private Integer price;
     private Integer stockQuantity;
+    private Integer totalStockQuantity;
     private Integer quantity;
     private String thumbnailUrl;
     private String customDesignData;
