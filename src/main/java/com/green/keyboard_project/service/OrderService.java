@@ -16,6 +16,7 @@ import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.repository.AutoBuildItemRepository;
 import com.green.keyboard_project.repository.ManualBuildItemRepository;
+import com.green.keyboard_project.repository.ProductRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
 import com.green.keyboard_project.repository.payment.PaymentRepository;
 import com.green.keyboard_project.repository.cart.CartItemRepository;
@@ -41,6 +42,7 @@ public class OrderService {
     private final OrderRepository orderRepository;         // 주문(Order) 데이터 접근 계층
     private final OrderItemRepository orderItemRepository; // 주문 상품(OrderItem) 데이터 접근 계층
     private final UserRepository userRepository;           // 주문자 회원(User) 조회용
+    private final ProductRepository productRepository;     // 상품(Product) 조회용
     private final CartItemRepository cartItemRepository;    // 장바구니(Cart) 조회용
     private final PaymentRepository paymentRepository;     // 결제(Payment) 데이터 접근 계층
     private final TossOrderConfirmClient tossOrderConfirmClient; // 토스페이먼츠 서버 최종 승인 클라이언트
@@ -483,12 +485,16 @@ public class OrderService {
      * 주문 품목들의 재고 검증 및 차감 (단품, 수동 빌드 부품, 자동 빌드 부품 일괄 처리)
      */
     private void deductStock(List<OrderItem> items) {
+        if (items == null || items.isEmpty()) return;
+
+        Map<Integer, Integer> requiredByProductId = new LinkedHashMap<>();
+
         for (OrderItem item : items) {
             int qty = item.getQuantity();
             if (qty <= 0) continue;
-            // 1. 단품 상품
+            // 1. 단품 상품 & 커스텀 키캡
             if (item.getProduct() != null) {
-                deductProductStock(item.getProduct(), qty);
+                requiredByProductId.merge(item.getProduct().getProductId(), qty, Integer::sum);
             }
             // 2. 수동 조립 키보드 부품
             else if (item.getManualBuild() != null) {
@@ -496,7 +502,9 @@ public class OrderService {
                         List.of(item.getManualBuild().getManualBuildId())
                 );
                 for (var part : parts) {
-                    deductProductStock(part.getProduct(), qty);
+                    if (part.getProduct() != null) {
+                        requiredByProductId.merge(part.getProduct().getProductId(), qty, Integer::sum);
+                    }
                 }
             }
             // 3. 자동 추천 키보드 부품
@@ -505,9 +513,23 @@ public class OrderService {
                         List.of(item.getAutoBuild().getAutoBuildId())
                 );
                 for (var part : parts) {
-                    deductProductStock(part.getProduct(), qty);
+                    if (part.getProduct() != null) {
+                        requiredByProductId.merge(part.getProduct().getProductId(), qty, Integer::sum);
+                    }
                 }
             }
+        }
+        for (Map.Entry<Integer, Integer> entry : requiredByProductId.entrySet()) {
+            int productId = entry.getKey();
+            int totalRequiredQty = entry.getValue();
+            Product product = productRepository.findById(productId)
+                    .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다. (ID: " + productId + ")"));
+            if (product.getStockQuantity() < totalRequiredQty) {
+                throw new InvalidStateException("상품 재고가 부족합니다. (" + product.getName()
+                        + ", 현재 재고: " + product.getStockQuantity() + "개, 필요 수량: " + totalRequiredQty + "개)");
+            }
+            // 재고 일괄 차감
+            product.setStockQuantity(product.getStockQuantity() - totalRequiredQty);
         }
     }
     private void deductProductStock(Product product, int quantity) {
