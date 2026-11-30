@@ -44,4 +44,10 @@ public class AccessTokenBlacklistService {
         entry.setExpirationDatetime(LocalDateTime.ofInstant(claims.getExpiration().toInstant(), ZoneId.systemDefault()));
         blacklistRepository.save(entry);
     }
+
+    // 요청마다 확인: 이 Access Token이 블랙리스트에 있는지 (해시로 비교)
+    @Transactional(readOnly = true)
+    public boolean isBlacklisted(String accessToken) {
+        return blacklistRepository.existsByToken(TokenHasher.sha256(accessToken));
+    }
 }
