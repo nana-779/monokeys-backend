@@ -38,6 +38,15 @@ public class PaymentController {
         return ResponseEntity.ok(ApiResponse.ok(response));
     }
 
+    @PostMapping("/complete/recover")
+    public ResponseEntity<ApiResponse<OrderResponse>> recoverPayment(
+            @AuthenticationPrincipal Integer userId,
+            @Valid @RequestBody PaymentCompleteRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(orderService.recoverPayment(
+                userId, request.getOrderId(), request.getPaymentKey(), request.getAmount())));
+    }
+
     /**
      * 2. 결제 실패/취소 통지 (POST /api/payments/fail)
      * - 결제 실패 또는 사용자가 결제 취소 시 주문 상태를 CANCELLED로 변경하고 재고를 원복합니다.

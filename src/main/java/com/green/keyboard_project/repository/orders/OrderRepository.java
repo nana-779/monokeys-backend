@@ -2,7 +2,9 @@ package com.green.keyboard_project.repository.orders;
 
 import com.green.keyboard_project.dto.order.MyOrderSummary;
 import com.green.keyboard_project.entity.Order;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -19,6 +21,14 @@ public interface OrderRepository extends JpaRepository<Order, Integer> {
 
     // 고유 주문번호(ORD-...) 기준 단건 조회
     Optional<Order> findByOrderNumber(String orderNumber);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from Order o where o.orderNumber = :orderNumber")
+    Optional<Order> findByOrderNumberForUpdate(@Param("orderNumber") String orderNumber);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from Order o where o.orderId = :orderId")
+    Optional<Order> findByOrderIdForUpdate(@Param("orderId") int orderId);
 
     // 사전 조회에서는 탈퇴하지 않은 로그인 회원의 주문만 찾습니다.
     Optional<Order> findByOrderNumberAndUser_UserIdAndUser_IsDeletedFalse(String orderNumber, int userId);
@@ -44,5 +54,11 @@ public interface OrderRepository extends JpaRepository<Order, Integer> {
     // 전체 주문 목록 최신 등록일시 내림차순 조회
     List<Order> findAllByOrderByCreatedAtDesc();
 
-    List<Order> findByOrderStatusAndCreatedAtBefore(Order.OrderStatusType orderStatusType, LocalDateTime thresholdTime);
+    @Query("""
+            select o.orderId from Order o
+            where o.orderStatus = :status and o.createdAt < :threshold
+            order by o.orderId
+            """)
+    List<Integer> findExpiredOrderIds(@Param("status") Order.OrderStatusType status,
+                                      @Param("threshold") LocalDateTime threshold);
 }

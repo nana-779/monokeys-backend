@@ -1,12 +1,14 @@
 package com.green.keyboard_project.repository;
 
 import com.green.keyboard_project.entity.Product;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -16,6 +18,29 @@ import java.util.List;
 
 @Repository
 public interface ProductRepository extends JpaRepository<Product, Integer>, JpaSpecificationExecutor<Product> {
+
+    interface StockRequirement {
+        Integer getProductId();
+        int getQuantity();
+    }
+
+    // 상품 엔티티를 미리 로드하지 않아 이후 잠금 조회에서 최신 상태를 읽습니다.
+    @Query("""
+            select coalesce(p.productId, mp.productId, ap.productId) as productId, item.quantity as quantity
+            from OrderItem item
+            left join item.product p
+            left join ManualBuildItem manualPart on item.product is null and manualPart.manualBuild = item.manualBuild
+            left join manualPart.product mp
+            left join AutoBuildItem autoPart on item.product is null and item.manualBuild is null
+                and autoPart.autoBuild = item.autoBuild
+            left join autoPart.product ap
+            where item.order.orderId = :orderId
+            """)
+    List<StockRequirement> findOrderStockRequirements(@Param("orderId") int orderId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Product p where p.productId = :productId")
+    Optional<Product> findByProductIdForUpdate(@Param("productId") int productId);
 
     @Override
     @EntityGraph(attributePaths = {"category", "category.parent"})

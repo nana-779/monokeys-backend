@@ -2,6 +2,7 @@ package com.green.keyboard_project.service.payment;
 
 import com.green.keyboard_project.dto.payment.OrderCancellationRequest;
 import com.green.keyboard_project.exceptions.PaymentConfirmationException;
+import com.green.keyboard_project.exceptions.PaymentLockFailure;
 import com.green.keyboard_project.service.payment.OrderCancellationStore.Target;
 import com.green.keyboard_project.service.payment.TossCancellationGateway.Cancellation;
 import com.green.keyboard_project.service.payment.TossCancellationGateway.Failure;
@@ -69,7 +70,13 @@ public class OrderCancellationService {
         }
         Integer providerAmount = OrderCancellationPolicy.providerAmount(request, before);
         // 결제 행 잠금 아래 진행 중인 요청을 먼저 저장해 동시 요청이 결제사로 중복 전송되지 않게 합니다.
-        int refundId = reserve.getAsInt();
+        int refundId;
+        try {
+            refundId = reserve.getAsInt();
+        } catch (RuntimeException failure) {
+            if (!PaymentLockFailure.matches(failure)) throw failure;
+            throw new PaymentConfirmationException(409, "REFUND_LOCK_BUSY", PaymentLockFailure.RETRY_MESSAGE);
+        }
         // DB 요청 번호로 고정한 멱등키와 식별 문구를 사용해 재조회에서 같은 금액의 다른 취소와 구분합니다.
         String idempotencyKey = "monokeys-refund-" + UUID.nameUUIDFromBytes(
                 (target.paymentKey() + ":" + refundId).getBytes(StandardCharsets.UTF_8));
@@ -140,7 +147,8 @@ public class OrderCancellationService {
             store.complete(target.paymentId(), refundId, confirmed);
         } catch (RuntimeException storageFailure) {
             // PG가 취소됐어도 로컬 기록을 확정하지 못했다면 요청 행을 남겨 후속 대사를 기다립니다.
-            recordIssue(target, refundId, "REFUND_WRITE_FAILED", "PENDING_CONFIRMATION");
+            recordIssue(target, refundId, PaymentLockFailure.matches(storageFailure)
+                    ? "REFUND_LOCK_BUSY" : "REFUND_WRITE_FAILED", "PENDING_CONFIRMATION");
             return new Result(refundId, "PENDING_CONFIRMATION", amount);
         }
         log.info("refund order={} request={} status=CANCELLATION_CONFIRMED", safeOrderNumber(target), refundId);

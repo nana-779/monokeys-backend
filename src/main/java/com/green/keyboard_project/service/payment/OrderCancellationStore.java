@@ -17,6 +17,7 @@ import com.green.keyboard_project.entity.Refund.RefundStatusType;
 import com.green.keyboard_project.entity.Refund.RequestType;
 import com.green.keyboard_project.entity.Refund.ReturnReasonType;
 import com.green.keyboard_project.exceptions.PaymentConfirmationException;
+import com.green.keyboard_project.exceptions.PaymentLockFailure;
 import com.green.keyboard_project.repository.RefundRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
 import com.green.keyboard_project.repository.orders.OrderItemRepository;
@@ -314,7 +315,8 @@ public class OrderCancellationStore {
         Payment payment = refund.getPayment();
         int remaining = remainingBalance(payment.getPaidAmount(),
                 refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(paymentId));
-        if (payment.getPaymentStatus() != PaymentStatusType.PAID
+        if (payment.getPaymentStatus() != PaymentStatusType.PAID || payment.getPaymentMethod() == null
+                || payment.getPaymentMethod() == PaymentMethodType.VIRTUAL_ACCOUNT
                 || cancellation.amount() <= 0 || cancellation.amount() > remaining) {
             throw conflict("REFUND_STATE_CHANGED", "결제 상태 또는 남은 금액을 다시 확인해 주세요.");
         }
@@ -327,14 +329,18 @@ public class OrderCancellationStore {
             payment.setPaymentStatus(PaymentStatusType.CANCELLED);
             payment.setCancelledAt(canceledAt);
             
-            Order order = payment.getOrder();
+            Order order = entityManager.find(Order.class, payment.getOrder().getOrderId(), LockModeType.PESSIMISTIC_WRITE);
+            if (order == null) throw missing();
+            OrderStatusType previousStatus = order.getOrderStatus();
             order.setOrderStatus(OrderStatusType.CANCELLED);
             if (refund.getRequestType() == RequestType.CANCELLATION) {
                 var delivery = deliveries.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
-                if (!beforeShipment(delivery)) {
+                if (!beforeShipment(delivery) || previousStatus != OrderStatusType.ORDERED
+                        || cancellation.amount() != payment.getPaidAmount()
+                        || payment.getPaidAmount() != order.getFinalPayAmount()) {
                     throw conflict("DELIVERY_REVIEW_REQUIRED", "발송 상태를 확인해야 재고를 복구할 수 있습니다.");
                 }
-                cartService.restoreStockForOrderItems(items.findByOrder(order));
+                cartService.restoreStockForOrder(order.getOrderId());
                 delivery.setDeliveryStatus(OrderDelivery.DeliveryStatusType.CANCELLED);
             } else if (refund.getRequestType() == RequestType.RETURN) {
                 order.setOrderStatus(OrderStatusType.REFUNDED);
@@ -366,7 +372,13 @@ public class OrderCancellationStore {
     }
 
     private Payment lock(int paymentId) {
-        Payment payment = entityManager.find(Payment.class, paymentId, LockModeType.PESSIMISTIC_WRITE);
+        Payment payment;
+        try {
+            payment = entityManager.find(Payment.class, paymentId, LockModeType.PESSIMISTIC_WRITE);
+        } catch (RuntimeException failure) {
+            if (!PaymentLockFailure.matches(failure)) throw failure;
+            throw conflict("PAYMENT_LOCK_BUSY", PaymentLockFailure.RETRY_MESSAGE);
+        }
         if (payment == null) throw missing();
         return payment;
     }
