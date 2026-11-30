@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.green.keyboard_project.dto.cart.CartOrderLine;
 import com.green.keyboard_project.dto.order.MyOrderSummary;
+import com.green.keyboard_project.dto.order.BuildPart;
 import com.green.keyboard_project.dto.order.MyOrderDetail;
 import com.green.keyboard_project.dto.order.OrderCreateRequest;
 import com.green.keyboard_project.dto.order.OrderItemRequest;
@@ -16,6 +17,7 @@ import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.repository.AutoBuildItemRepository;
 import com.green.keyboard_project.repository.ManualBuildItemRepository;
+import com.green.keyboard_project.repository.ProductRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
 import com.green.keyboard_project.repository.payment.PaymentRepository;
 import com.green.keyboard_project.repository.cart.CartItemRepository;
@@ -41,6 +43,7 @@ public class OrderService {
     private final OrderRepository orderRepository;         // 주문(Order) 데이터 접근 계층
     private final OrderItemRepository orderItemRepository; // 주문 상품(OrderItem) 데이터 접근 계층
     private final UserRepository userRepository;           // 주문자 회원(User) 조회용
+    private final ProductRepository productRepository;     // 상품(Product) 조회용
     private final CartItemRepository cartItemRepository;    // 장바구니(Cart) 조회용
     private final PaymentRepository paymentRepository;     // 결제(Payment) 데이터 접근 계층
     private final TossOrderConfirmClient tossOrderConfirmClient; // 토스페이먼츠 서버 최종 승인 클라이언트
@@ -205,6 +208,16 @@ public class OrderService {
         orderDeliveryRepository.completeOverdueDeliveries();
     }
 
+    @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
+    @Transactional
+    public void cancelExpiredPendingOrders() {
+        LocalDateTime thirtyMinutesAgo = LocalDateTime.now().minusMinutes(30);
+        List<Order> expiredOrders = orderRepository.findByOrderStatusAndCreatedAtBefore(Order.OrderStatusType.PENDING, thirtyMinutesAgo);
+        for (Order order : expiredOrders) {
+            order.setOrderStatus(Order.OrderStatusType.CANCELLED);
+        }
+    }
+
     // 회원 번호가 없는 요청은 조회를 시작하기 전에 막습니다.
     @Transactional(readOnly = true)
     public List<MyOrderSummary> getMyOrders(Integer userId) {
@@ -236,7 +249,29 @@ public class OrderService {
         // 앞에서 소유권을 확인한 주문의 품목을 한 번에 읽고 주문 ID별로 묶습니다.
         var orderIds = headers.stream().map(MyOrderSummary.Header::orderId).toList();
         var itemsByOrder = new HashMap<Integer, List<MyOrderSummary.Item>>();
-        for (var item : orderItemRepository.findMyOrderItems(orderIds)) {
+        var items = orderItemRepository.findMyOrderItems(orderIds);
+        var manualIds = items.stream().map(OrderItem::getManualBuild).filter(Objects::nonNull)
+                .map(ManualBuild::getManualBuildId).collect(Collectors.toSet());
+        var autoIds = items.stream().map(OrderItem::getAutoBuild).filter(Objects::nonNull)
+                .map(AutoBuild::getAutoBuildId).collect(Collectors.toSet());
+        Map<Integer, List<BuildPart>> manualParts = new HashMap<>();
+        Map<Integer, List<BuildPart>> autoParts = new HashMap<>();
+        if (!manualIds.isEmpty()) {
+            for (var part : manualBuildItemRepository.findWithProductByManualBuildIds(manualIds)) {
+                manualParts.computeIfAbsent(part.getManualBuild().getManualBuildId(), id -> new ArrayList<>())
+                        .add(new BuildPart(part.getProduct().getProductId(), part.getProduct().getName()));
+            }
+        }
+        if (!autoIds.isEmpty()) {
+            for (var part : autoBuildItemRepository.findWithProductByAutoBuildIds(autoIds)) {
+                autoParts.computeIfAbsent(part.getAutoBuild().getAutoBuildId(), id -> new ArrayList<>())
+                        .add(new BuildPart(part.getProduct().getProductId(), part.getProduct().getName()));
+            }
+        }
+        for (var item : items) {
+            List<BuildPart> parts = List.of();
+            if (item.getManualBuild() != null) parts = manualParts.getOrDefault(item.getManualBuild().getManualBuildId(), List.of());
+            else if (item.getAutoBuild() != null) parts = autoParts.getOrDefault(item.getAutoBuild().getAutoBuildId(), List.of());
             var product = item.getProduct();
 
             String thumbnailUrl = extractThumbnailUrl(item, product);
@@ -246,7 +281,7 @@ public class OrderService {
                     item.getProductNameSnapshot(),
                     item.getOrderedPrice(),
                     item.getQuantity(),
-                    thumbnailUrl
+                    thumbnailUrl, parts
             );
             itemsByOrder.computeIfAbsent(item.getOrder().getOrderId(), id -> new ArrayList<>()).add(summary);
         }
@@ -473,12 +508,16 @@ public class OrderService {
      * 주문 품목들의 재고 검증 및 차감 (단품, 수동 빌드 부품, 자동 빌드 부품 일괄 처리)
      */
     private void deductStock(List<OrderItem> items) {
+        if (items == null || items.isEmpty()) return;
+
+        Map<Integer, Integer> requiredByProductId = new LinkedHashMap<>();
+
         for (OrderItem item : items) {
             int qty = item.getQuantity();
             if (qty <= 0) continue;
-            // 1. 단품 상품
+            // 1. 단품 상품 & 커스텀 키캡
             if (item.getProduct() != null) {
-                deductProductStock(item.getProduct(), qty);
+                requiredByProductId.merge(item.getProduct().getProductId(), qty, Integer::sum);
             }
             // 2. 수동 조립 키보드 부품
             else if (item.getManualBuild() != null) {
@@ -486,7 +525,9 @@ public class OrderService {
                         List.of(item.getManualBuild().getManualBuildId())
                 );
                 for (var part : parts) {
-                    deductProductStock(part.getProduct(), qty);
+                    if (part.getProduct() != null) {
+                        requiredByProductId.merge(part.getProduct().getProductId(), qty, Integer::sum);
+                    }
                 }
             }
             // 3. 자동 추천 키보드 부품
@@ -495,9 +536,23 @@ public class OrderService {
                         List.of(item.getAutoBuild().getAutoBuildId())
                 );
                 for (var part : parts) {
-                    deductProductStock(part.getProduct(), qty);
+                    if (part.getProduct() != null) {
+                        requiredByProductId.merge(part.getProduct().getProductId(), qty, Integer::sum);
+                    }
                 }
             }
+        }
+        for (Map.Entry<Integer, Integer> entry : requiredByProductId.entrySet()) {
+            int productId = entry.getKey();
+            int totalRequiredQty = entry.getValue();
+            Product product = productRepository.findById(productId)
+                    .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다. (ID: " + productId + ")"));
+            if (product.getStockQuantity() < totalRequiredQty) {
+                throw new InvalidStateException("상품 재고가 부족합니다. (" + product.getName()
+                        + ", 현재 재고: " + product.getStockQuantity() + "개, 필요 수량: " + totalRequiredQty + "개)");
+            }
+            // 재고 일괄 차감
+            product.setStockQuantity(product.getStockQuantity() - totalRequiredQty);
         }
     }
     private void deductProductStock(Product product, int quantity) {

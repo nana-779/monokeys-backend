@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -42,4 +43,6 @@ public interface OrderRepository extends JpaRepository<Order, Integer> {
 
     // 전체 주문 목록 최신 등록일시 내림차순 조회
     List<Order> findAllByOrderByCreatedAtDesc();
+
+    List<Order> findByOrderStatusAndCreatedAtBefore(Order.OrderStatusType orderStatusType, LocalDateTime thresholdTime);
 }
