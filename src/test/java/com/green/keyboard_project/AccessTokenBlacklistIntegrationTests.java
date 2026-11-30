@@ -15,8 +15,10 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.security.web.FilterChainProxy;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
@@ -26,6 +28,7 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
@@ -121,6 +124,42 @@ class AccessTokenBlacklistIntegrationTests {
                         .content("{\"password\":\"Keyboard123\"}"))
                 .andExpect(status().isOk());
         assertThat(blacklist.existsByToken(hash)).isTrue();
+    }
+
+    // 탈퇴 중 블랙리스트 등록이 실패하면 탈퇴 전체가 롤백되고 에러로 응답 (쿠키도 그대로)
+    @Test
+    void blacklistFailureRollsBackWithdrawal() throws Exception {
+        signup("bl-withdraw-fail@example.com");
+        Cookie[] cookies = login("bl-withdraw-fail@example.com");
+        willThrow(new DataAccessResourceFailureException("DB 연결 끊김"))
+                .given(blacklistService).add(anyString());
+        // 테스트 트랜잭션은 원래 끝나면 롤백된다. 일부러 "커밋"으로 바꿔서,
+        // 탈퇴 쪽이 롤백 표시를 남겼을 때만 커밋이 거부되는지 확인한다.
+        TestTransaction.flagForCommit();
+
+        var res = mvc.perform(delete("/api/users/me").cookie(cookies).contentType("application/json")
+                        .content("{\"password\":\"Keyboard123\"}"))
+                .andExpect(status().is5xxServerError()).andReturn().getResponse();
+
+        assertThat(res.getHeaders("Set-Cookie")).isEmpty();
+        assertThatThrownBy(TestTransaction::end).isInstanceOf(UnexpectedRollbackException.class);
+    }
+
+    // 비밀번호 변경 중 블랙리스트 등록이 실패하면 비밀번호 변경 전체가 롤백되고 에러로 응답
+    @Test
+    void blacklistFailureRollsBackPasswordChange() throws Exception {
+        signup("bl-password-fail@example.com");
+        Cookie[] cookies = login("bl-password-fail@example.com");
+        willThrow(new DataAccessResourceFailureException("DB 연결 끊김"))
+                .given(blacklistService).add(anyString());
+        TestTransaction.flagForCommit();
+
+        var res = mvc.perform(patch("/api/users/me/password").cookie(cookies).contentType("application/json")
+                        .content("{\"currentPassword\":\"Keyboard123\",\"newPassword\":\"Keyboard456\"}"))
+                .andExpect(status().is5xxServerError()).andReturn().getResponse();
+
+        assertThat(res.getHeaders("Set-Cookie")).isEmpty();
+        assertThatThrownBy(TestTransaction::end).isInstanceOf(UnexpectedRollbackException.class);
     }
 
     // 블랙리스트 확인 중 DB 오류가 나면 통과시키지 않음 (fail-closed)

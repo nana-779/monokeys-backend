@@ -1,5 +1,6 @@
 package com.green.keyboard_project.security;
 
+import com.green.keyboard_project.service.AccessTokenBlacklistService;
 import com.green.keyboard_project.service.AuthService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Component;
 public class JwtWithdrawalAuth implements WithdrawalAuth {
 
     private final AuthService authService;
+    private final AccessTokenBlacklistService blacklistService;
 
     @Override
     public boolean isPasswordMember(int userId) {
@@ -19,5 +21,10 @@ public class JwtWithdrawalAuth implements WithdrawalAuth {
     @Override
     public void revokeRefreshTokens(int userId) {
         authService.revokeAllRefreshTokens(userId);
+    }
+
+    @Override
+    public void blacklistAccessToken(String accessToken) {
+        blacklistService.add(accessToken);
     }
 }

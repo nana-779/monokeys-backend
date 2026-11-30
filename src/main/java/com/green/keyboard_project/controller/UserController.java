@@ -3,13 +3,11 @@ package com.green.keyboard_project.controller;
 
 import com.green.keyboard_project.dto.*;
 import com.green.keyboard_project.dto.auth.UserResponse;
-import com.green.keyboard_project.service.AccessTokenBlacklistService;
 import com.green.keyboard_project.service.UserService;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.security.AuthCookieFactory;
 
 import jakarta.validation.Valid;
-import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -17,22 +15,18 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
-@Slf4j
 @RestController
 public class UserController {
 
     private final UserService users;
     private final AuthCookieFactory cookies;
-    private final AccessTokenBlacklistService blacklistService;
 
     public UserController(
             UserService users,
-            AuthCookieFactory cookies,
-            AccessTokenBlacklistService blacklistService
+            AuthCookieFactory cookies
     ) {
         this.users = users;
         this.cookies = cookies;
-        this.blacklistService = blacklistService;
     }
 
     // 회원가입
@@ -90,14 +84,12 @@ public class UserController {
             @CookieValue(name = AuthCookieFactory.ACCESS_COOKIE, required = false) String accessToken,
             @Valid @RequestBody WithdrawalPasswordRequest request
     ) {
-        // 회원탈퇴 처리
+        // 회원탈퇴 처리 (지금 쓰던 Access Token 블랙리스트 등록까지 한 트랜잭션)
         users.withdraw(
                 userId(userId),
-                request.password()
+                request.password(),
+                accessToken
         );
-
-        // 탈퇴 성공 후 지금 쓰던 Access Token도 무효 처리 (실패해도 탈퇴 결과는 유지)
-        blacklistQuietly(accessToken);
 
         // 탈퇴 성공 시 Access / Refresh 쿠키 만료
         return ResponseEntity.ok()
@@ -133,14 +125,12 @@ public class UserController {
             @CookieValue(name = AuthCookieFactory.ACCESS_COOKIE, required = false) String accessToken,
             @Valid @RequestBody PasswordChangeRequest request
     ) {
-        // 비밀번호 변경 처리
+        // 비밀번호 변경 처리 (지금 쓰던 Access Token 블랙리스트 등록까지 한 트랜잭션)
         users.changePassword(
                 userId(userId),
-                request
+                request,
+                accessToken
         );
-
-        // 변경 성공 후 지금 쓰던 Access Token도 무효 처리 (실패해도 변경 결과는 유지)
-        blacklistQuietly(accessToken);
 
         // 변경 성공 시 Access / Refresh 쿠키 만료 (새 비밀번호로 다시 로그인)
         return ResponseEntity.ok()
@@ -153,14 +143,5 @@ public class UserController {
                         cookies.expiredRefreshCookie().toString()
                 )
                 .body(ApiResponse.ok());
-    }
-
-    // 블랙리스트 등록 실패가 이미 끝난 탈퇴·비밀번호 변경을 실패로 만들지 않도록 기록만 남김
-    private void blacklistQuietly(String accessToken) {
-        try {
-            blacklistService.add(accessToken);
-        } catch (Exception e) {
-            log.warn("Access Token 블랙리스트 등록 실패", e);
-        }
     }
 }
