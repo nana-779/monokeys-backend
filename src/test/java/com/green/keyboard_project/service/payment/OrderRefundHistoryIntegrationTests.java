@@ -194,7 +194,7 @@ class OrderRefundHistoryIntegrationTests {
         delivery.setOrder(order);
         delivery.setDeliveryStatus(status);
         deliveries.saveAndFlush(delivery);
-        var product = cartProduct(fixture.owner());
+        var product = cartProduct(fixture.owner()).getProduct();
         var item = new OrderItem();
         item.setOrder(order);
         item.setProduct(product);
@@ -348,34 +348,33 @@ class OrderRefundHistoryIntegrationTests {
     void orderCreationStoresTrimmedCheckoutAddress() throws Exception {
         // 체크아웃과 같은 JSON으로 요청해 앞뒤 공백을 뺀 주소 세 값이 주문 행에 저장되는지 확인합니다.
         var owner = member();
-        var product = cartProduct(owner);
+        var cartItem = cartProduct(owner);
         mockMvc.perform(post("/api/orders").cookie(cookie(owner))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(orderRequest(owner, product))))
+                        .content(objectMapper.writeValueAsString(orderRequest(owner, cartItem))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.orderStatus").value("PENDING"))
                 .andExpect(jsonPath("$.data.finalPayAmount").value(500));
-
         assertThat(jdbc.queryForMap(
                 "select postal_code, road_address, detail_address from orders where user_id = ?", owner.getUserId()))
                 .containsEntry("POSTAL_CODE", "04524")
                 .containsEntry("ROAD_ADDRESS", "서울 세종대로")
                 .containsEntry("DETAIL_ADDRESS", "101호");
-        assertThat(products.findById(product.getProductId()).orElseThrow().getStockQuantity()).isEqualTo(4);
+        assertThat(products.findById(cartItem.getProduct().getProductId()).orElseThrow().getStockQuantity()).isEqualTo(4);
     }
 
     @Test
     void invalidCheckoutAddressesDoNotSaveOrdersOrChangeStock() throws Exception {
         // 주소별 누락·공백·길이 초과 요청이 저장과 재고 차감 전에 거부되는지 확인합니다.
         var owner = member();
-        var product = cartProduct(owner);
+        var cartItem = cartProduct(owner);
         var lengths = Map.of("postalCode", 10, "roadAddress", 255, "detailAddress", 255);
         for (var field : lengths.entrySet()) {
-            var missing = orderRequest(owner, product);
+            var missing = orderRequest(owner, cartItem);
             missing.remove(field.getKey());
-            var blank = orderRequest(owner, product);
+            var blank = orderRequest(owner, cartItem);
             blank.put(field.getKey(), "   ");
-            var tooLong = orderRequest(owner, product);
+            var tooLong = orderRequest(owner, cartItem);
             tooLong.put(field.getKey(), "가".repeat(field.getValue() + 1));
             for (var request : List.of(missing, blank, tooLong)) {
                 mockMvc.perform(post("/api/orders").cookie(cookie(owner))
@@ -387,16 +386,24 @@ class OrderRefundHistoryIntegrationTests {
         }
         assertThat(jdbc.queryForObject("select count(*) from orders where user_id = ?", Integer.class, owner.getUserId()))
                 .isZero();
-        assertThat(products.findById(product.getProductId()).orElseThrow().getStockQuantity()).isEqualTo(5);
+        assertThat(products.findById(cartItem.getProduct().getProductId()).orElseThrow().getStockQuantity()).isEqualTo(5);
     }
 
-    private Map<String, Object> orderRequest(User owner, Product product) {
-        return new HashMap<>(Map.of("ordererEmail", owner.getEmail(), "postalCode", " 04524 ",
-                "roadAddress", " 서울 세종대로 ", "detailAddress", " 101호 ",
-                "items", List.of(Map.of("productId", product.getProductId(), "quantity", 1))));
+    private Map<String, Object> orderRequest(User owner, CartItem cartItem) {
+        return new HashMap<>(Map.of(
+                "ordererEmail", owner.getEmail(),
+                "postalCode", " 04524 ",
+                "roadAddress", " 서울 세종대로 ",
+                "detailAddress", " 101호 ",
+                "items", List.of(Map.of(
+                        "cartItemId", cartItem.getCartItemId(),
+                        "productId", cartItem.getProduct().getProductId(),
+                        "quantity", 1
+                ))
+        ));
     }
 
-    private Product cartProduct(User owner) {
+    private CartItem cartProduct(User owner) {
         var category = new Category();
         category.setCategoryId("address-test-" + UUID.randomUUID());
         category.setName("테스트 상품 분류");
@@ -415,8 +422,7 @@ class OrderRefundHistoryIntegrationTests {
         cartItem.setQuantity(1);
         cartItem.setCreatedAt(NOW);
         cartItem.setUpdatedAt(NOW);
-        cartItems.saveAndFlush(cartItem);
-        return product;
+        return cartItems.saveAndFlush(cartItem);
     }
 
     private Fixture payment() {

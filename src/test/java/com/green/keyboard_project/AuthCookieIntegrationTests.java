@@ -152,4 +152,28 @@ class AuthCookieIntegrationTests {
   }
   mvc.perform(post("/api/auth/login").contentType("application/json").content(unknown)).andExpect(status().isTooManyRequests());
  }
+ @Test void refreshRotatesRefreshTokenAndRejectsOldOne()throws Exception{
+  String email="rotation@example.com";signup(email);var cookies=login(email);
+  long count=tokens.count();
+  var res=mvc.perform(post("/api/auth/refresh").cookie(cookies)).andExpect(status().isNoContent()).andReturn().getResponse();
+  // 재발급 응답에 Access·Refresh 쿠키가 모두 새로 내려와야 함
+  var headers=res.getHeaders("Set-Cookie");
+  assertThat(headers).hasSize(2).anyMatch(v->v.startsWith("access_token=")).anyMatch(v->v.startsWith("refresh_token="));
+  var newCookies=headers.stream().map(v->{var pair=v.split(";",2)[0].split("=",2);return new Cookie(pair[0],pair[1]);}).toArray(Cookie[]::new);
+  // 회원당 1개 유지: 행이 늘지 않고 해시만 교체됨
+  assertThat(tokens.count()).isEqualTo(count);
+  // 이전 Refresh Token은 더 이상 쓸 수 없음
+  mvc.perform(post("/api/auth/refresh").cookie(cookies)).andExpect(status().isUnauthorized());
+  // 새 Refresh Token으로는 다시 재발급 가능
+  mvc.perform(post("/api/auth/refresh").cookie(newCookies)).andExpect(status().isNoContent());
+ }
+ @Test void rotateSucceedsOnlyOnceForSameOldToken()throws Exception{
+  // 같은 옛 토큰으로 교체를 두 번 시도하면 첫 번째만 성공 (동시 재발급 시 하나만 성공하는 것과 같은 상황)
+  String email="rotate-once@example.com";signup(email);var cookies=login(email);
+  String refresh=java.util.Arrays.stream(cookies).filter(c->c.getName().equals("refresh_token")).findFirst().orElseThrow().getValue();
+  String oldHash=com.green.keyboard_project.security.TokenHasher.sha256(refresh);
+  var expiresAt=java.time.LocalDateTime.now().plusDays(7);
+  assertThat(tokens.rotate(oldHash,"a".repeat(64),expiresAt)).isEqualTo(1);
+  assertThat(tokens.rotate(oldHash,"b".repeat(64),expiresAt)).isZero();
+ }
 }
