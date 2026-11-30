@@ -7,13 +7,17 @@ import com.green.keyboard_project.security.TokenHasher;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.concurrent.TimeUnit;
 
 // Access Token 블랙리스트: 로그아웃·탈퇴·비밀번호 변경으로 무효가 된 토큰을 만료 전까지 막기 위한 목록
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AccessTokenBlacklistService {
@@ -49,5 +53,16 @@ public class AccessTokenBlacklistService {
     @Transactional(readOnly = true)
     public boolean isBlacklisted(String accessToken) {
         return blacklistRepository.existsByToken(TokenHasher.sha256(accessToken));
+    }
+
+    // 10분마다 만료 시각이 지난 행 삭제
+    // 만료된 토큰은 블랙리스트가 없어도 서명 검사에서 거절되므로 지워도 안전함 → 테이블을 작게 유지해 조회를 빠르게
+    @Scheduled(fixedDelay = 10, timeUnit = TimeUnit.MINUTES)
+    @Transactional
+    public void deleteExpired() {
+        int deleted = blacklistRepository.deleteExpired(LocalDateTime.now());
+        if (deleted > 0) {
+            log.info("만료된 Access Token 블랙리스트 {}건 삭제", deleted);
+        }
     }
 }
