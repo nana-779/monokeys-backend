@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.green.keyboard_project.dto.cart.CartOrderLine;
 import com.green.keyboard_project.dto.order.MyOrderSummary;
+import com.green.keyboard_project.dto.order.BuildPart;
 import com.green.keyboard_project.dto.order.MyOrderDetail;
 import com.green.keyboard_project.dto.order.OrderCreateRequest;
 import com.green.keyboard_project.dto.order.OrderItemRequest;
@@ -236,7 +237,29 @@ public class OrderService {
         // 앞에서 소유권을 확인한 주문의 품목을 한 번에 읽고 주문 ID별로 묶습니다.
         var orderIds = headers.stream().map(MyOrderSummary.Header::orderId).toList();
         var itemsByOrder = new HashMap<Integer, List<MyOrderSummary.Item>>();
-        for (var item : orderItemRepository.findMyOrderItems(orderIds)) {
+        var items = orderItemRepository.findMyOrderItems(orderIds);
+        var manualIds = items.stream().map(OrderItem::getManualBuild).filter(Objects::nonNull)
+                .map(ManualBuild::getManualBuildId).collect(Collectors.toSet());
+        var autoIds = items.stream().map(OrderItem::getAutoBuild).filter(Objects::nonNull)
+                .map(AutoBuild::getAutoBuildId).collect(Collectors.toSet());
+        Map<Integer, List<BuildPart>> manualParts = new HashMap<>();
+        Map<Integer, List<BuildPart>> autoParts = new HashMap<>();
+        if (!manualIds.isEmpty()) {
+            for (var part : manualBuildItemRepository.findWithProductByManualBuildIds(manualIds)) {
+                manualParts.computeIfAbsent(part.getManualBuild().getManualBuildId(), id -> new ArrayList<>())
+                        .add(new BuildPart(part.getProduct().getProductId(), part.getProduct().getName()));
+            }
+        }
+        if (!autoIds.isEmpty()) {
+            for (var part : autoBuildItemRepository.findWithProductByAutoBuildIds(autoIds)) {
+                autoParts.computeIfAbsent(part.getAutoBuild().getAutoBuildId(), id -> new ArrayList<>())
+                        .add(new BuildPart(part.getProduct().getProductId(), part.getProduct().getName()));
+            }
+        }
+        for (var item : items) {
+            List<BuildPart> parts = List.of();
+            if (item.getManualBuild() != null) parts = manualParts.getOrDefault(item.getManualBuild().getManualBuildId(), List.of());
+            else if (item.getAutoBuild() != null) parts = autoParts.getOrDefault(item.getAutoBuild().getAutoBuildId(), List.of());
             var product = item.getProduct();
 
             String thumbnailUrl = extractThumbnailUrl(item, product);
@@ -246,7 +269,7 @@ public class OrderService {
                     item.getProductNameSnapshot(),
                     item.getOrderedPrice(),
                     item.getQuantity(),
-                    thumbnailUrl
+                    thumbnailUrl, parts
             );
             itemsByOrder.computeIfAbsent(item.getOrder().getOrderId(), id -> new ArrayList<>()).add(summary);
         }

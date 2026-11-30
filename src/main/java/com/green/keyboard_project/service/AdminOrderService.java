@@ -2,6 +2,7 @@ package com.green.keyboard_project.service;
 
 import com.green.keyboard_project.exceptions.InvalidStateException;
 import lombok.RequiredArgsConstructor;
+import com.green.keyboard_project.dto.order.BuildPart;
 import com.green.keyboard_project.dto.order.admin.AdminOrder;
 import com.green.keyboard_project.dto.order.admin.AdminOrderEdit;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,19 +26,25 @@ public class AdminOrderService {
                 SELECT o.order_id, o.order_number, p.paid_at, p.paid_amount, o.order_status, p.payment_status,
                        d.delivery_status, d.tracking_company, d.tracking_number, o.orderer_name,
                        o.orderer_phone, o.postal_code, o.road_address, o.detail_address,
-                       o.delivery_memo, i.product_name_snapshot, i.quantity
+                       o.delivery_memo, i.order_item_id, i.product_name_snapshot, i.quantity,
+                       part.product_id AS part_id, part.name AS part_name
                 FROM orders o LEFT JOIN payment p ON p.order_id = o.order_id
                 LEFT JOIN order_delivery d ON d.order_id = o.order_id
                 LEFT JOIN order_item i ON i.order_id = o.order_id
+                LEFT JOIN manual_build_item m ON m.manual_build_id = i.manual_build_id
+                LEFT JOIN auto_build_item a ON a.auto_build_id = i.auto_build_id
+                LEFT JOIN product part ON part.product_id = COALESCE(m.product_id, a.product_id)
                 ORDER BY CASE
                     WHEN o.order_status = 'CANCELLED' OR p.payment_status = 'CANCELLED' THEN 4
                     WHEN d.delivery_status = 'PREPARING' THEN 1
                     WHEN d.delivery_status = 'SHIPPING' THEN 2
                     WHEN d.delivery_status = 'DELIVERED' THEN 3
-                    ELSE 5 END, o.created_at DESC, o.order_id DESC, i.order_item_id
+                    ELSE 5 END, o.created_at DESC, o.order_id DESC, i.order_item_id, m.manual_item_id, a.auto_item_id
                 """, rs -> {
             List<AdminOrder> orders = new ArrayList<>();
             AdminOrder order = null;
+            Integer previousItemId = null;
+            List<BuildPart> parts = null;
             // SQL에서 같은 주문의 상품은 연속해서 나오므로 주문이 바뀔 때만 행을 추가합니다.
             while (rs.next()) {
                 if (order == null || order.id() != rs.getInt("order_id")) {
@@ -45,9 +52,15 @@ public class AdminOrderService {
                     orders.add(order);
                 }
                 String productName = rs.getString("product_name_snapshot");
-                if (productName != null) {
-                    order.items().add(new AdminOrder.Item(productName, rs.getInt("quantity")));
+                if (productName == null) continue;
+                int itemId = rs.getInt("order_item_id");
+                if (previousItemId == null || previousItemId != itemId) {
+                    parts = new ArrayList<>();
+                    order.items().add(new AdminOrder.Item(productName, rs.getInt("quantity"), parts));
+                    previousItemId = itemId;
                 }
+                Integer partId = rs.getObject("part_id", Integer.class);
+                if (partId != null) parts.add(new BuildPart(partId, rs.getString("part_name")));
             }
             return orders;
         });
