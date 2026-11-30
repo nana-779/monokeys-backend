@@ -23,7 +23,7 @@ WAITING_FOR_DEPOSIT is not PAID. Existing enum cannot distinctly represent it an
 UNKNOWN/transport failure must not become FAILED; no approval retry is initiated by this writer.
 FAILED/ABORTED, cancellation and deposit reconciliation are deliberately not written by this DONE-only boundary.
 Current schema supports four methods only, so phone/gift-certificate methods are refused rather than misclassified.
-Current pg_tid VARCHAR(100) is smaller than the official paymentKey maximum 200. Longer keys are refused, never truncated.
+The pg_tid mapping and this writer accept the paymentKey length of up to 200 characters. Longer keys are rejected without truncation. The order approval endpoint also validates the 200-character limit before invoking its approval service.
 DB flush/commit errors become APPROVED_PERSISTENCE_PENDING without sensitive cause text.
 That error means approval may already be successful: retain the verified result and reconcile using provider GET, never reapprove.
 There is currently no durable retry/outbox, approval-intent ledger or endpoint integration; a process crash could lose the result. Activation is blocked until designed.

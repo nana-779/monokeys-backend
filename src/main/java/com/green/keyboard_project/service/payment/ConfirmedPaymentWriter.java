@@ -88,12 +88,12 @@ public class ConfirmedPaymentWriter {
         return Outcome.SAVED;
     }
 
-    // 개발 메모리 주문과 미완료 상태를 DB 저장에서 제외합니다. 현재 컬럼 길이를 넘는 키는 자르지 않고 거부합니다.
+    // 개발 주문과 미완료 상태를 제외하고, pg_tid의 200자 한도를 초과하는 키는 원문을 자르지 않고 거부합니다.
     private static void validate(TossPaymentResponse p) {
         if (p == null || !"DONE".equals(p.status())) throw new PersistenceProblem("DONE_REQUIRED");
         if (p.orderId() == null || p.orderId().startsWith("dev_") || !p.orderId().matches("[A-Za-z0-9_=-]{6,32}"))
             throw new PersistenceProblem("REAL_ORDER_REQUIRED");
-        if (p.paymentKey() == null || !p.paymentKey().matches("[!-~]{1,100}"))
+        if (p.paymentKey() == null || !p.paymentKey().matches("[!-~]{1,200}"))
             throw new PersistenceProblem("PAYMENT_KEY_SCHEMA_LIMIT");
         if (!"KRW".equals(p.currency()) || p.totalAmount() <= 0 || p.totalAmount() > Integer.MAX_VALUE || p.approvedAt() == null)
             throw new PersistenceProblem("INVALID_APPROVAL_RESULT");
