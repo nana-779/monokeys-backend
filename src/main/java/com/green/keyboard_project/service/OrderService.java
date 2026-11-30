@@ -205,6 +205,16 @@ public class OrderService {
         orderDeliveryRepository.completeOverdueDeliveries();
     }
 
+    @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
+    @Transactional
+    public void cancelExpiredPendingOrders() {
+        LocalDateTime thirtyMinutesAgo = LocalDateTime.now().minusMinutes(30);
+        List<Order> expiredOrders = orderRepository.findByOrderStatusAndCreatedAtBefore(Order.OrderStatusType.PENDING, thirtyMinutesAgo);
+        for (Order order : expiredOrders) {
+            order.setOrderStatus(Order.OrderStatusType.CANCELLED);
+        }
+    }
+
     // 회원 번호가 없는 요청은 조회를 시작하기 전에 막습니다.
     @Transactional(readOnly = true)
     public List<MyOrderSummary> getMyOrders(Integer userId) {
