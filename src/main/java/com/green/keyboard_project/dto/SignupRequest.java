@@ -25,7 +25,7 @@ public record SignupRequest(
     @NotNull(message = TERMS_REQUIRED_MESSAGE) @Valid TermsConsent termsConsent,
     String verificationToken
 ) {
-    public static final String EMAIL_PATTERN = "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$";
+    public static final String EMAIL_PATTERN = "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$";
     public static final String EMAIL_FORMAT_MESSAGE = "올바른 이메일 형식으로 입력해 주세요.";
     static final String TERMS_REQUIRED_MESSAGE = "필수 약관에 모두 동의해 주세요.";
 
