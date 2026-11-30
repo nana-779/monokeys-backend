@@ -1,0 +1,47 @@
+package com.green.keyboard_project.service;
+
+import com.green.keyboard_project.entity.AccessTokenBlacklist;
+import com.green.keyboard_project.repository.AccessTokenBlacklistRepository;
+import com.green.keyboard_project.security.JwtTokenProvider;
+import com.green.keyboard_project.security.TokenHasher;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+
+// Access Token 블랙리스트: 로그아웃·탈퇴·비밀번호 변경으로 무효가 된 토큰을 만료 전까지 막기 위한 목록
+@Service
+@RequiredArgsConstructor
+public class AccessTokenBlacklistService {
+
+    private final AccessTokenBlacklistRepository blacklistRepository;
+    private final JwtTokenProvider jwtTokenProvider;
+
+    // 지금 쓰던 Access Token을 블랙리스트에 등록
+    // 서명이 맞고 아직 만료되지 않은 Access Token만 등록 (가짜 토큰으로 테이블을 부풀리지 못하게)
+    @Transactional
+    public void add(String accessToken) {
+        if (accessToken == null || accessToken.isBlank()) return;
+
+        Claims claims;
+        try {
+            claims = jwtTokenProvider.parse(accessToken);
+        } catch (JwtException | IllegalArgumentException e) {
+            return; // 위조·만료 토큰은 이미 쓸 수 없으므로 등록할 필요 없음
+        }
+        if (!JwtTokenProvider.TYPE_ACCESS.equals(claims.get("type", String.class))) return;
+
+        String hash = TokenHasher.sha256(accessToken);
+        if (blacklistRepository.existsByToken(hash)) return; // 이미 등록된 토큰은 다시 넣지 않음
+
+        AccessTokenBlacklist entry = new AccessTokenBlacklist();
+        entry.setToken(hash);
+        // 만료 시각은 토큰 안의 exp 값을 그대로 사용 (이 시각이 지나면 행을 지워도 됨)
+        entry.setExpirationDatetime(LocalDateTime.ofInstant(claims.getExpiration().toInstant(), ZoneId.systemDefault()));
+        blacklistRepository.save(entry);
+    }
+}

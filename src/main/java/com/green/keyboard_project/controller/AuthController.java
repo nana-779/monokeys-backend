@@ -8,6 +8,7 @@ import com.green.keyboard_project.entity.Address;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.repository.AddressRepository;
 import com.green.keyboard_project.security.AuthCookieFactory;
+import com.green.keyboard_project.service.AccessTokenBlacklistService;
 import com.green.keyboard_project.service.AuthService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +28,7 @@ public class AuthController {
     private final AuthService authService;
     private final AuthCookieFactory cookieFactory;
     private final AddressRepository addressRepository;
+    private final AccessTokenBlacklistService blacklistService;
 
     // 로그인: 성공 시 토큰 2개를 쿠키로, 사용자 정보를 본문(data.user)으로 응답
     @PostMapping("/login")
@@ -47,14 +49,21 @@ public class AuthController {
         return ApiResponse.ok(new AuthUserResponse(UserResponse.from(authService.getActiveUser(userId), defaultAddress)));
     }
 
-    // 로그아웃: DB 토큰 삭제 결과와 관계없이 쿠키는 만료
+    // 로그아웃: DB 토큰 삭제·블랙리스트 등록 결과와 관계없이 쿠키는 만료
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(
+            @CookieValue(name = AuthCookieFactory.ACCESS_COOKIE, required = false) String accessToken,
             @CookieValue(name = AuthCookieFactory.REFRESH_COOKIE, required = false) String refreshToken) {
         try {
             authService.logout(refreshToken);
         } catch (Exception e) {
             log.warn("Refresh Token 삭제 실패", e);
+        }
+        try {
+            // 쿠키를 지워도 이미 유출된 Access Token은 만료 전까지 쓸 수 있으므로 서버에서도 무효 처리
+            blacklistService.add(accessToken);
+        } catch (Exception e) {
+            log.warn("Access Token 블랙리스트 등록 실패", e);
         }
         return ResponseEntity.noContent()
                 .header(HttpHeaders.SET_COOKIE, cookieFactory.expiredAccessCookie().toString())
