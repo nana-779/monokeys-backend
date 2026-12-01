@@ -14,7 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Optional;
+import java.util.*;
 import java.util.regex.Pattern;
 
 /**
@@ -40,6 +40,8 @@ public class CustomKeycapImageCleanupService {
 
     @Value("${app.upload.custom-keycap-cleanup-enabled:true}")
     private boolean cleanupEnabled = true;
+
+    private static final Pattern EMBEDDED_UUID_FILENAME = Pattern.compile("[0-9a-fA-F-]{36}\\.(?:jpg|png|webp)");
 
     /**
      * 장바구니(cart_item.custom_design_data)에 참조되지 않은 커스텀 키캡 이미지를 즉시 삭제합니다.
@@ -89,19 +91,25 @@ public class CustomKeycapImageCleanupService {
         int deletedCount = 0;
 
         try (var stream = Files.list(directory)) {
+            // 파일 삭제 후보 선별
+            List<Path> candidates = new ArrayList<>();
             for (Path file : stream.toList()) {
-                if (!Files.isRegularFile(file)) {
-                    continue;
-                }
+                if (!Files.isRegularFile(file)) continue;
                 String filename = file.getFileName().toString();
-                if (!UUID_IMAGE_FILENAME.matcher(filename).matches()) {
-                    continue;
-                }
-                Instant lastModified = Files.getLastModifiedTime(file).toInstant();
-                if (lastModified.isAfter(cutoff)) {
-                    continue;
-                }
-                if (isReferenced(filename)) {
+                if (!UUID_IMAGE_FILENAME.matcher(filename).matches()) continue;
+                if (Files.getLastModifiedTime(file).toInstant().isAfter(cutoff)) continue;
+                candidates.add(file);
+            }
+            if (candidates.isEmpty()) {
+                return 0;
+            }
+
+            // DB에서 현재 참조 중인 파일명 목록을 로드
+            Set<String> referencedFilenames = loadReferencedFilenames();
+
+            // 3) 메모리 Set 대조 후 미참조 파일만 삭제
+            for (Path file : candidates) {
+                if (referencedFilenames.contains(file.getFileName().toString())) {
                     continue;
                 }
                 if (Files.deleteIfExists(file)) {
@@ -116,6 +124,31 @@ public class CustomKeycapImageCleanupService {
             log.info("커스텀 키캡 고아 이미지 {}건을 정리했습니다.", deletedCount);
         }
         return deletedCount;
+    }
+
+    private Set<String> loadReferencedFilenames() {
+        Set<String> referenced = new HashSet<>();
+        List<String> cartDesigns = entityManager.createQuery(
+                "SELECT c.customDesignData FROM CartItem c WHERE c.customDesignData IS NOT NULL",
+                String.class
+        ).getResultList();
+        collectFilenames(cartDesigns, referenced);
+        List<String> orderDesigns = entityManager.createQuery(
+                "SELECT o.customDesignData FROM OrderItem o WHERE o.customDesignData IS NOT NULL",
+                String.class
+        ).getResultList();
+        collectFilenames(orderDesigns, referenced);
+        return referenced;
+    }
+
+    private void collectFilenames(List<String> payloads, Set<String> target) {
+        for (String payload : payloads) {
+            if (payload == null || payload.isBlank()) continue;
+            var matcher = EMBEDDED_UUID_FILENAME.matcher(payload);
+            while (matcher.find()) {
+                target.add(matcher.group());
+            }
+        }
     }
 
     private boolean isReferenced(String filename) {
