@@ -592,26 +592,35 @@ public class OrderService {
     }
 
     private void removePurchasedCartItems(int userId, List<OrderItem> items) {
-        List<CartItem> userCartItems = cartItemRepository.findByUser_UserId(userId);
-        for (OrderItem orderItem : items) {
-            for (CartItem cartItem : userCartItems) {
-                boolean matchProduct = false;
-                if (orderItem.getProduct() != null && cartItem.getProduct() != null) {
-                    boolean sameId = cartItem.getProduct().getProductId() == orderItem.getProduct().getProductId();
-                    boolean hasCustomDesign = (orderItem.getCustomDesignData() != null && !orderItem.getCustomDesignData().isBlank())
-                            || (cartItem.getCustomDesignData() != null && !cartItem.getCustomDesignData().isBlank());
-                    matchProduct = sameId && (!hasCustomDesign
-                            || Objects.equals(orderItem.getCustomDesignData(), cartItem.getCustomDesignData()));
-                }
-                boolean matchManual = orderItem.getManualBuild() != null && cartItem.getManualBuild() != null
-                        && cartItem.getManualBuild().getManualBuildId() == orderItem.getManualBuild().getManualBuildId();
-                boolean matchAuto = orderItem.getAutoBuild() != null && cartItem.getAutoBuild() != null
-                        && cartItem.getAutoBuild().getAutoBuildId() == orderItem.getAutoBuild().getAutoBuildId();
-                if (matchProduct || matchManual || matchAuto) {
-                    cartItemRepository.delete(cartItem);
-                }
+        List<CartItem> userCartItems = cartItemRepository.findWithDetailsByUserId(userId);
+        List<Integer> cartItemIdsToDelete = new ArrayList<>();
+        for (CartItem cartItem : userCartItems) {
+            boolean matched = items.stream().anyMatch(orderItem -> isMatchedCartItem(orderItem, cartItem));
+            if (matched) {
+                cartItemIdsToDelete.add(cartItem.getCartItemId());
             }
         }
+        if (!cartItemIdsToDelete.isEmpty()) {
+            cartItemRepository.deleteAllByIdInBatch(cartItemIdsToDelete);
+        }
+    }
+
+    private boolean isMatchedCartItem(OrderItem orderItem, CartItem cartItem) {
+        if (orderItem.getProduct() != null && cartItem.getProduct() != null) {
+            boolean sameId = cartItem.getProduct().getProductId() == orderItem.getProduct().getProductId();
+            boolean hasCustomDesign = (orderItem.getCustomDesignData() != null && !orderItem.getCustomDesignData().isBlank())
+                    || (cartItem.getCustomDesignData() != null && !cartItem.getCustomDesignData().isBlank());
+            if (sameId && (!hasCustomDesign
+                    || Objects.equals(orderItem.getCustomDesignData(), cartItem.getCustomDesignData()))) {
+                return true;
+            }
+        }
+        if (orderItem.getManualBuild() != null && cartItem.getManualBuild() != null
+                && cartItem.getManualBuild().getManualBuildId() == orderItem.getManualBuild().getManualBuildId()) {
+            return true;
+        }
+        return orderItem.getAutoBuild() != null && cartItem.getAutoBuild() != null
+                && cartItem.getAutoBuild().getAutoBuildId() == orderItem.getAutoBuild().getAutoBuildId();
     }
 
     /**
