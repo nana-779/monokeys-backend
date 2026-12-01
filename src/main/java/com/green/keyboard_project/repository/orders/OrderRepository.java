@@ -52,7 +52,11 @@ public interface OrderRepository extends JpaRepository<Order, Integer> {
     List<Integer> findExpiredPendingOrderIds();
 
     @Modifying
-    @Query("DELETE FROM Order o WHERE o.orderId IN :orderIds")
+    @Query("""
+        DELETE FROM Order o
+        WHERE o.orderId IN :orderIds
+          AND o.orderStatus = com.green.keyboard_project.entity.Order$OrderStatusType.PENDING
+        """)
     void deleteByOrderIds(@Param("orderIds") Collection<Integer> orderIds);
 
     // 전체 주문 목록 최신 등록일시 내림차순 조회

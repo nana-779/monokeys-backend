@@ -37,6 +37,11 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Integer> {
     void deleteByOrder(Order order);
 
     @Modifying
-    @Query("DELETE FROM OrderItem oi WHERE oi.order.orderId IN :orderIds")
+    @Query(value = """
+        DELETE oi FROM order_item oi
+        JOIN orders o ON oi.order_id = o.order_id
+        WHERE o.order_id IN (:orderIds)
+          AND o.order_status = 'PENDING'
+        """, nativeQuery = true)
     void deleteByOrderIds(@Param("orderIds") Collection<Integer> orderIds);
 }
