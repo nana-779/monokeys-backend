@@ -53,7 +53,7 @@ public class OrderRefundEligibilityService {
             return new OrderRefundPreview(order.getOrderNumber(), null, null, null, Status.BLOCKED,
                     "등록된 결제 정보가 없습니다.", false, null, null, List.of());
         }
-        var orderItems = items.findByOrder(order);
+        var orderItems = items.findMyOrderItems(List.of(order.getOrderId()));
         // 상품명과 단가는 주문 당시 값을 사용하고, 썸네일은 연결된 현재 상품에서 읽습니다.
         var previewItems = orderItems.stream()
                 .map(item -> new OrderRefundPreview.Item(item.getProductNameSnapshot(), item.getOrderedPrice(),
