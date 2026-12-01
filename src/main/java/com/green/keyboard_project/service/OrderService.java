@@ -18,6 +18,7 @@ import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.repository.AutoBuildItemRepository;
 import com.green.keyboard_project.repository.ManualBuildItemRepository;
 import com.green.keyboard_project.repository.ProductRepository;
+import com.green.keyboard_project.repository.RefundRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
 import com.green.keyboard_project.repository.payment.PaymentRepository;
 import com.green.keyboard_project.repository.cart.CartItemRepository;
@@ -25,8 +26,10 @@ import com.green.keyboard_project.repository.orders.OrderItemRepository;
 import com.green.keyboard_project.repository.orders.OrderRepository;
 import com.green.keyboard_project.repository.UserRepository;
 import com.green.keyboard_project.service.payment.TossOrderConfirmClient;
+import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -46,8 +49,10 @@ public class OrderService {
     private final ProductRepository productRepository;     // 상품(Product) 조회용
     private final CartItemRepository cartItemRepository;    // 장바구니(Cart) 조회용
     private final PaymentRepository paymentRepository;     // 결제(Payment) 데이터 접근 계층
+    private final RefundRepository refundRepository;       // 취소·반품(Refund) 이력 확인용
     private final TossOrderConfirmClient tossOrderConfirmClient; // 토스페이먼츠 서버 최종 승인 클라이언트
     private final OrderDeliveryRepository orderDeliveryRepository; // order_delivery에 접근
+    private final EntityManager entityManager;             // 결제 잠금 후 최신 주문 상태 재조회용
 
     private final CartService cartService;
 
@@ -200,6 +205,58 @@ public class OrderService {
         if (orderDeliveryRepository.confirmMyDelivery(orderNumber, userId) == 0) {
             throw new InvalidStateException("수령 확인을 할 수 없는 주문입니다.");
         }
+    }
+
+    /**
+     * 수령 확인이 끝난 본인 주문을 구매 확정(CONFIRMED) 상태로 전환합니다.
+     * 환불 요청과 동시에 실행될 때 상태가 꼬이지 않도록 Payment 행에 쓰기 잠금을 먼저 잡습니다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void confirmMyOrder(Integer userId, String orderNumber) {
+        if (userId == null) {
+            throw new UnauthenticatedException("로그인이 필요합니다.");
+        }
+        Order order = orderRepository.findByOrderNumberAndUser_UserIdAndUser_IsDeletedFalse(orderNumber, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("주문을 찾을 수 없습니다."));
+
+        Payment payment = paymentRepository.findLockedByOrderId(order.getOrderId())
+                .orElseThrow(() -> new InvalidStateException("결제 완료된 주문만 구매 확정할 수 있습니다."));
+        entityManager.refresh(order);
+
+        if (payment.getPaymentStatus() != Payment.PaymentStatusType.PAID || payment.getCancelledAt() != null) {
+            throw new InvalidStateException("결제 완료된 주문만 구매 확정할 수 있습니다.");
+        }
+        if (order.getOrderStatus() == Order.OrderStatusType.CONFIRMED) {
+            throw new InvalidStateException("이미 구매 확정된 주문입니다.");
+        }
+        if (order.getOrderStatus() != Order.OrderStatusType.ORDERED) {
+            throw new InvalidStateException("현재 주문 상태에서는 구매 확정할 수 없습니다.");
+        }
+
+        OrderDelivery delivery = orderDeliveryRepository.findByOrder_OrderId(order.getOrderId())
+                .orElseThrow(() -> new InvalidStateException("수령 확인을 완료한 주문만 구매 확정할 수 있습니다."));
+        if (delivery.getDeliveryStatus() != OrderDelivery.DeliveryStatusType.DELIVERED
+                || delivery.getReceiptConfirmedAt() == null) {
+            throw new InvalidStateException("수령 확인을 완료한 주문만 구매 확정할 수 있습니다.");
+        }
+
+        boolean hasActiveOrCompletedRefund = refundRepository
+                .findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId())
+                .stream()
+                .map(Refund::getStatus)
+                .anyMatch(OrderService::isBlockingRefundStatus);
+        if (hasActiveOrCompletedRefund) {
+            throw new InvalidStateException("취소 또는 반품 처리 중이거나 환불 완료된 주문은 구매 확정할 수 없습니다.");
+        }
+
+        order.setOrderStatus(Order.OrderStatusType.CONFIRMED);
+    }
+
+    private static boolean isBlockingRefundStatus(Refund.RefundStatusType status) {
+        return status == Refund.RefundStatusType.REQUESTED
+                || status == Refund.RefundStatusType.PENDING_APPROVAL
+                || status == Refund.RefundStatusType.AWAITING_RETURN
+                || status == Refund.RefundStatusType.COMPLETED;
     }
 
     @Scheduled(fixedDelay = 10, timeUnit = TimeUnit.MINUTES)

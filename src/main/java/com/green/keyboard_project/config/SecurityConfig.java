@@ -58,7 +58,7 @@ public class SecurityConfig {
                         // 주문 생성 및 단건 조회, 마이페이지 주문은 인증된 회원만 접근 가능
                         .requestMatchers(HttpMethod.POST, "/api/orders").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/orders/{orderId}", "/api/orders/number/{orderNumber}").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/orders/me/{orderNumber}/receipt").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/orders/me/{orderNumber}/receipt", "/api/orders/me/{orderNumber}/confirm").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/orders/me", "/api/orders/me/{orderNumber}").authenticated()
                         // 장바구니 및 커스텀 키캡 업로드/삭제 API 보호
                         .requestMatchers("/api/cart/**", "/api/custom-keycaps/**").authenticated()
