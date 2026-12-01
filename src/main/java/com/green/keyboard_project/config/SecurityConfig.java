@@ -59,6 +59,8 @@ public class SecurityConfig {
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/auth/login", "/api/auth/logout", "/api/auth/refresh").permitAll()
+                        // 로그인 전에도 CSRF 토큰을 받아야 로그인·회원가입 POST를 보낼 수 있음
+                        .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()
                         .requestMatchers("/api/users/signup", "/api/auth/check-email").permitAll()
                         // 신규 회원이 로그인 전에 인증번호를 발급하고 검증할 수 있습니다.
                         .requestMatchers(HttpMethod.POST, "/api/auth/email/send", "/api/auth/email/verify").permitAll()
