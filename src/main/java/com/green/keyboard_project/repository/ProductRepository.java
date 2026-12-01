@@ -13,6 +13,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.Optional;
 import java.util.List;
 
@@ -56,30 +57,13 @@ public interface ProductRepository extends JpaRepository<Product, Integer>, JpaS
             "WHERE p.productId = :productId AND p.isDeleted = false AND p.isActive = true AND p.stockQuantity > 0")
     Optional<Product> findActiveDetailById(@Param("productId") int productId);
 
-    @Query("SELECT p FROM Product p " +
-           "LEFT JOIN p.category c " +
-           "LEFT JOIN c.parent cp " +
-           "WHERE p.isDeleted = false AND p.isActive = true AND p.stockQuantity > 0 AND " +
-           "(:category IS NULL OR :category = 'all' OR c.categoryId = :category OR cp.categoryId = :category) AND " +
-           "(:subcategory IS NULL OR c.categoryId = :subcategory) AND " +
-           "(:keyword IS NULL OR (" +
-           "  LOWER(p.name) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!' OR " +
-           "  LOWER(COALESCE(p.description, '')) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!' OR " +
-           "  LOWER(c.name) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!' OR " +
-           "  LOWER(COALESCE(cp.name, '')) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!' OR " +
-           "  EXISTS (SELECT 1 FROM ProductSpec ps WHERE ps.productId = p.productId AND (" +
-           "    LOWER(COALESCE(ps.layout, '')) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!' OR " +
-           "    LOWER(COALESCE(ps.housingMaterial, '')) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!' OR " +
-           "    LOWER(COALESCE(ps.keycapMaterial, '')) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!' OR " +
-           "    LOWER(COALESCE(ps.switchType, '')) LIKE LOWER(CONCAT('%', :keyword, '%')) ESCAPE '!'" +
-           "  ))" +
-           "))")
-    Page<Product> findFilteredProducts(@Param("category") String category,
-                                       @Param("subcategory") String subcategory,
-                                       @Param("keyword") String keyword,
-                                       Pageable pageable);
-
+    // 자동 빌드 추천용: @EntityGraph 추가 (카테고리 지연 로딩 제거)
+    @EntityGraph(attributePaths = {"category", "category.parent"})
     List<Product> findByIsDeletedFalseAndIsActiveTrueAndStockQuantityGreaterThanOrderByProductIdAsc(int minStock);
+
+    // 빌드 4개 부품 일괄 검증용
+    @EntityGraph(attributePaths = {"category", "category.parent"})
+    List<Product> findWithCategoryByProductIdIn(Collection<Integer> productIds);
 
     @Query("SELECT c.categoryId, c.name, cp.categoryId, COUNT(p) FROM Product p " +
            "JOIN p.category c " +
