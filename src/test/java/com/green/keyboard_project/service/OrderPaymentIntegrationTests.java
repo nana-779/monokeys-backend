@@ -559,6 +559,30 @@ class OrderPaymentIntegrationTests {
     }
 
     @Test
+    void confirmedDeclineLeavesFailedOrderAndDoesNotBlockPendingOrderExpiry() {
+        Product product = product(2);
+        Order declined = expire(orderFor(product));
+        Order unpaid = expire(orderFor(product));
+        when(pg.confirmPayment(key(declined), declined.getOrderNumber(), AMOUNT))
+                .thenThrow(new TossOrderConfirmClient.DeclinedApproval());
+
+        assertThatThrownBy(() -> complete(declined)).isInstanceOf(InvalidStateException.class)
+                .hasMessage("토스 결제 승인이 거절되었습니다.");
+        assertThatThrownBy(() -> complete(declined)).isInstanceOf(InvalidStateException.class)
+                .hasMessage("이미 결제에 실패한 주문입니다.");
+
+        service.cancelExpiredPendingOrders();
+
+        assertThat(savedOrder(declined).getOrderStatus()).isEqualTo(FAILED);
+        assertThat(orders.findById(unpaid.getOrderId())).isEmpty();
+        assertThat(payments.findByOrder_OrderId(declined.getOrderId())).isEmpty();
+        assertThat(cartItems(declined)).hasSize(1);
+        assertThat(stock(product)).isEqualTo(2);
+        verify(pg).confirmPayment(key(declined), declined.getOrderNumber(), AMOUNT);
+        verifyNoMoreInteractions(pg);
+    }
+
+    @Test
     void automaticCancellationOnlyDeletesExpiredUnpaidOrdersAndCanRunTwice() {
         Product product = product(3);
         Order expired = expire(orderFor(product));

@@ -86,10 +86,15 @@ class TossOrderConfirmClientTests {
         assertUncertain();
     }
 
-    @Test
-    void doesNotRetryIfProviderSaysPaymentAlreadyProcessed() {
-        server.expect(requestTo(URL)).andRespond(withStatus(HttpStatus.BAD_REQUEST)
-                .contentType(MediaType.APPLICATION_JSON).body("{\"code\":\"ALREADY_PROCESSED_PAYMENT\"}"));
+    @ParameterizedTest
+    @CsvSource({
+            "400,ALREADY_PROCESSED_PAYMENT", "400,ALREADY_PROCESSING_REQUEST", "400,PROVIDER_ERROR",
+            "400,CARD_PROCESSING_ERROR", "400,UNKNOWN_ERROR", "401,UNAUTHORIZED_KEY",
+            "403,FORBIDDEN_REQUEST", "404,NOT_FOUND_PAYMENT_SESSION",
+            "500,FAILED_PAYMENT_INTERNAL_SYSTEM_PROCESSING", "500,REJECT_CARD_PAYMENT"
+    })
+    void doesNotRetryAfterAnUncertainHttpResponse(int status, String code) {
+        respondWithError(status, code);
         assertUncertain();
     }
 
@@ -113,12 +118,31 @@ class TossOrderConfirmClientTests {
                 .isInstanceOf(TossOrderConfirmClient.UncertainApproval.class);
     }
 
-    @Test
-    void handlesExplicitCardDecline() {
-        server.expect(requestTo(URL)).andRespond(withStatus(HttpStatus.BAD_REQUEST)
-                .contentType(MediaType.APPLICATION_JSON).body("{\"code\":\"REJECT_CARD_PAYMENT\"}"));
-        assertThatThrownBy(this::confirm).isInstanceOf(InvalidStateException.class)
+    @ParameterizedTest
+    @CsvSource({
+            "400,REJECT_CARD_PAYMENT", "400,EXCEED_MAX_DAILY_PAYMENT_COUNT", "400,EXCEED_MAX_PAYMENT_AMOUNT",
+            "400,PAY_PROCESS_CANCELED", "400,PAY_PROCESS_ABORTED",
+            "400,INVALID_REJECT_CARD", "400,INVALID_CARD_EXPIRATION", "400,INVALID_STOPPED_CARD",
+            "400,INVALID_CARD_LOST_OR_STOLEN", "400,INVALID_CARD_NUMBER", "400,NOT_ALLOWED_POINT_USE",
+            "400,EXCEED_MAX_CARD_INSTALLMENT_PLAN", "400,INVALID_CARD_INSTALLMENT_PLAN",
+            "400,NOT_SUPPORTED_INSTALLMENT_PLAN_CARD_OR_MERCHANT", "400,NOT_SUPPORTED_MONTHLY_INSTALLMENT_PLAN",
+            "400,BELOW_MINIMUM_AMOUNT", "400,RESTRICTED_TRANSFER_ACCOUNT", "400,INVALID_ACCOUNT_INFO_RE_REGISTER",
+            "400,EXCEED_MAX_ONE_DAY_WITHDRAW_AMOUNT", "400,EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT",
+            "400,EXCEED_MAX_AMOUNT", "400,EXCEED_MAX_MONTHLY_PAYMENT_AMOUNT",
+            "403,REJECT_ACCOUNT_PAYMENT", "403,REJECT_CARD_PAYMENT", "403,REJECT_CARD_COMPANY",
+            "403,REJECT_TOSSPAY_INVALID_ACCOUNT", "403,EXCEED_MAX_AUTH_COUNT", "403,EXCEED_MAX_ONE_DAY_AMOUNT",
+            "403,INVALID_PASSWORD"
+    })
+    void handlesExplicitDecline(int status, String code) {
+        respondWithError(status, code);
+        assertThatThrownBy(this::confirm).isInstanceOf(TossOrderConfirmClient.DeclinedApproval.class)
                 .hasMessage("토스 결제 승인이 거절되었습니다.");
+    }
+
+    private void respondWithError(int status, String code) {
+        server.expect(requestTo(URL)).andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.valueOf(status))
+                        .contentType(MediaType.APPLICATION_JSON).body("{\"code\":\"" + code + "\"}"));
     }
 
     private void assertUncertain() {

@@ -29,9 +29,21 @@ import java.util.Set;
 public class TossOrderConfirmClient {
 
     private static final String BASE_URL = "https://api.tosspayments.com";
-    private static final Set<String> DECLINE_CODES = Set.of(
+    // 코어 결제 승인 API에서 카드·계좌·한도 등 명시적인 거절로 확인된 코드입니다.
+    private static final Set<String> BAD_REQUEST_DECLINE_CODES = Set.of(
             "REJECT_CARD_PAYMENT", "EXCEED_MAX_DAILY_PAYMENT_COUNT",
-            "EXCEED_MAX_PAYMENT_AMOUNT", "PAY_PROCESS_CANCELED", "PAY_PROCESS_ABORTED");
+            "EXCEED_MAX_PAYMENT_AMOUNT", "PAY_PROCESS_CANCELED", "PAY_PROCESS_ABORTED",
+            "INVALID_REJECT_CARD", "INVALID_CARD_EXPIRATION", "INVALID_STOPPED_CARD",
+            "INVALID_CARD_LOST_OR_STOLEN", "INVALID_CARD_NUMBER", "NOT_ALLOWED_POINT_USE",
+            "EXCEED_MAX_CARD_INSTALLMENT_PLAN", "INVALID_CARD_INSTALLMENT_PLAN",
+            "NOT_SUPPORTED_INSTALLMENT_PLAN_CARD_OR_MERCHANT", "NOT_SUPPORTED_MONTHLY_INSTALLMENT_PLAN",
+            "BELOW_MINIMUM_AMOUNT", "RESTRICTED_TRANSFER_ACCOUNT", "INVALID_ACCOUNT_INFO_RE_REGISTER",
+            "EXCEED_MAX_ONE_DAY_WITHDRAW_AMOUNT", "EXCEED_MAX_ONE_TIME_WITHDRAW_AMOUNT",
+            "EXCEED_MAX_AMOUNT", "EXCEED_MAX_MONTHLY_PAYMENT_AMOUNT");
+    private static final Set<String> FORBIDDEN_DECLINE_CODES = Set.of(
+            "REJECT_ACCOUNT_PAYMENT", "REJECT_CARD_PAYMENT", "REJECT_CARD_COMPANY",
+            "REJECT_TOSSPAY_INVALID_ACCOUNT", "EXCEED_MAX_AUTH_COUNT", "EXCEED_MAX_ONE_DAY_AMOUNT",
+            "INVALID_PASSWORD");
 
     public enum ApprovalStatus { DONE, WAITING_FOR_DEPOSIT }
 
@@ -91,7 +103,7 @@ public class TossOrderConfirmClient {
 
             return validate(responseBody, paymentKey, orderNumber, amount, true);
         } catch (RestClientResponseException e) {
-            if (e.getStatusCode().value() == 400 && isDecline(e.getResponseBodyAsString())) {
+            if (isDecline(e)) {
                 throw new DeclinedApproval();
             }
             throw uncertain(orderNumber, "HTTP " + e.getStatusCode().value());
@@ -151,11 +163,19 @@ public class TossOrderConfirmClient {
         };
     }
 
-    private boolean isDecline(String body) {
+    private boolean isDecline(RestClientResponseException failure) {
+        // 이미 처리된 결제나 PG 장애 등 목록에 없는 응답은 기존 조회·복구 경로로 보냅니다.
+        Set<String> declineCodes = switch (failure.getStatusCode().value()) {
+            case 400 -> BAD_REQUEST_DECLINE_CODES;
+            case 403 -> FORBIDDEN_DECLINE_CODES;
+            default -> Set.of();
+        };
+        if (declineCodes.isEmpty()) return false;
+        String body = failure.getResponseBodyAsString();
         if (body.isBlank()) return false;
         try {
             JsonNode response = jsonMapper.readTree(body);
-            return response != null && DECLINE_CODES.contains(response.path("code").asText(""));
+            return response != null && declineCodes.contains(response.path("code").asText(""));
         } catch (JacksonException ignored) {
             return false;
         }
