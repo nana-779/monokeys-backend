@@ -3,11 +3,13 @@ package com.green.keyboard_project.repository.orders;
 import com.green.keyboard_project.dto.order.MyOrderSummary;
 import com.green.keyboard_project.entity.Order;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -35,14 +37,24 @@ public interface OrderRepository extends JpaRepository<Order, Integer> {
             left join Payment p on p.order = o
             left join OrderDelivery d on d.order = o
             where u.userId = :userId and u.isDeleted = false
+                and o.orderStatus <> com.green.keyboard_project.entity.Order$OrderStatusType.PENDING
                 and (:orderNumber is null or o.orderNumber = :orderNumber)
             order by coalesce(o.orderedAt, o.createdAt) desc, o.orderId desc
             """)
     List<MyOrderSummary.Header> findMyOrderSummaries(@Param("userId") int userId,
                                                    @Param("orderNumber") String orderNumber);
 
+    @Query(value = """
+        SELECT order_id FROM orders
+        WHERE order_status = 'PENDING'
+        AND created_at <= TIMESTAMPADD(MINUTE, -30, CURRENT_TIMESTAMP)
+        """, nativeQuery = true)
+    List<Integer> findExpiredPendingOrderIds();
+
+    @Modifying
+    @Query("DELETE FROM Order o WHERE o.orderId IN :orderIds")
+    void deleteByOrderIds(@Param("orderIds") Collection<Integer> orderIds);
+
     // 전체 주문 목록 최신 등록일시 내림차순 조회
     List<Order> findAllByOrderByCreatedAtDesc();
-
-    List<Order> findByOrderStatusAndCreatedAtBefore(Order.OrderStatusType orderStatusType, LocalDateTime thresholdTime);
 }

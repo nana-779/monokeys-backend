@@ -208,14 +208,15 @@ public class OrderService {
         orderDeliveryRepository.completeOverdueDeliveries();
     }
 
-    @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
+    @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.MINUTES)
     @Transactional
     public void cancelExpiredPendingOrders() {
-        LocalDateTime thirtyMinutesAgo = LocalDateTime.now().minusMinutes(30);
-        List<Order> expiredOrders = orderRepository.findByOrderStatusAndCreatedAtBefore(Order.OrderStatusType.PENDING, thirtyMinutesAgo);
-        for (Order order : expiredOrders) {
-            order.setOrderStatus(Order.OrderStatusType.CANCELLED);
+        List<Integer> expiredOrderIds = orderRepository.findExpiredPendingOrderIds();
+        if (expiredOrderIds.isEmpty()) {
+            return;
         }
+        orderItemRepository.deleteByOrderIds(expiredOrderIds);
+        orderRepository.deleteByOrderIds(expiredOrderIds);
     }
 
     // 회원 번호가 없는 요청은 조회를 시작하기 전에 막습니다.
@@ -333,6 +334,8 @@ public class OrderService {
         Order order = orderRepository.findByOrderNumber(orderNumber)
                 .orElseThrow(() -> new ResourceNotFoundException("주문 정보를 찾을 수 없습니다."));
 
+        Order.OrderStatusType orderStatusType = order.getOrderStatus();
+
         if (userId == null) {
             throw new UnauthenticatedException("결제 승인을 진행하려면 로그인이 필요합니다.");
         }
@@ -340,13 +343,15 @@ public class OrderService {
             throw new AuthorizationFailureException("본인의 주문만 결제를 진행할 수 있습니다.");
         }
 
-        if (order.getOrderStatus() == Order.OrderStatusType.ORDERED) {
+        if (orderStatusType == Order.OrderStatusType.ORDERED) {
             List<OrderItem> items = orderItemRepository.findByOrder(order);
             return toOrderResponse(order, items);
         }
 
-        if (order.getOrderStatus() == Order.OrderStatusType.CANCELLED || order.getOrderStatus() == Order.OrderStatusType.REFUNDED) {
-            throw new InvalidStateException("이미 취소된 주문입니다.");
+        if (orderStatusType == Order.OrderStatusType.CANCELLED
+                || orderStatusType == Order.OrderStatusType.REFUNDED
+                || orderStatusType == Order.OrderStatusType.FAILED) {
+            throw new InvalidStateException("이미 취소되었거나 실패한 주문입니다.");
         }
 
         if (order.getFinalPayAmount() != amount) {
@@ -427,10 +432,10 @@ public class OrderService {
     }
 
     /**
-     * 결제 실패 또는 중간 취소 시 주문 상태를 CANCELLED(취소됨)로 변경
+     * 결제 실패시 실패(FAILED)로 변경 및 결제 취소시 DB에서 삭제
      */
     @Transactional
-    public void failPayment(Integer userId, String orderNumber, String reason) {
+    public void failPayment(Integer userId, String orderNumber, String code, String reason) {
         if (userId == null) {
             throw new UnauthenticatedException("결제 취소를 진행하려면 로그인이 필요합니다.");
         }
@@ -440,8 +445,18 @@ public class OrderService {
                 throw new AuthorizationFailureException("본인의 주문만 취소 처리할 수 있습니다.");
             }
             if (order.getOrderStatus() == Order.OrderStatusType.PENDING) {
-                order.setOrderStatus(Order.OrderStatusType.CANCELLED);
-                orderRepository.save(order);
+                boolean isUserCancel = "USER_CANCEL".equalsIgnoreCase(code)
+                        || "PAY_PROCESS_CANCELED".equalsIgnoreCase(code)
+                        || "WIDGET_NOT_READY".equalsIgnoreCase(code);
+                if (isUserCancel) {
+                    // 결제 도중 취소로 주문 내역 삭제
+                    orderItemRepository.deleteByOrder(order);
+                    orderRepository.delete(order);
+                } else {
+                    // 결제 실패 기록 저장
+                    order.setOrderStatus(Order.OrderStatusType.FAILED);
+                    orderRepository.save(order);
+                }
             }
         });
     }

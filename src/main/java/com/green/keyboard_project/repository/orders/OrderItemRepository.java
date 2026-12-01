@@ -3,10 +3,12 @@ package com.green.keyboard_project.repository.orders;
 import com.green.keyboard_project.entity.Order;
 import com.green.keyboard_project.entity.OrderItem;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -31,4 +33,10 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Integer> {
     boolean existsByManualBuild_ManualBuildId(int manualBuildId);
 
     boolean existsByAutoBuild_AutoBuildId(int autoBuildId);
+
+    void deleteByOrder(Order order);
+
+    @Modifying
+    @Query("DELETE FROM OrderItem oi WHERE oi.order.orderId IN :orderIds")
+    void deleteByOrderIds(@Param("orderIds") Collection<Integer> orderIds);
 }
