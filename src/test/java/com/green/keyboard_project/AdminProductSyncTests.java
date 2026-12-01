@@ -55,7 +55,7 @@ class AdminProductSyncTests {
     @BeforeEach
     void setup() {
         mvc = MockMvcBuilders.webAppContextSetup(context)
-                .addFilters(context.getBean(FilterChainProxy.class))
+                .addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(CsrfTestSupport.withCsrf())
                 .build();
 
         Category parent = categoryRepository.save(new Category("housing", null, "하우징", 1));
