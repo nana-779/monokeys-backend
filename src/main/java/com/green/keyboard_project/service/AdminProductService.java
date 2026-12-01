@@ -18,6 +18,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -66,11 +69,19 @@ public class AdminProductService {
     // 관리자 전체 상품 조회
     @Transactional(readOnly = true)
     public List<ProductResponse> getAllProducts() {
-        return productRepository.findAll().stream()
-                .filter(product -> !product.isDeleted())
+        List<Product> products = productRepository.findByIsDeletedFalseOrderByProductIdAsc();
+        if (products.isEmpty()) {
+            return List.of();
+        }
+        List<Integer> productIds = products.stream()
+                .map(Product::getProductId)
+                .toList();
+        Map<Integer, ProductSpec> specByProductId = productSpecRepository.findAllById(productIds).stream()
+                .collect(Collectors.toMap(ProductSpec::getProductId, Function.identity()));
+        return products.stream()
                 .map(product -> ProductResponse.from(
                         product,
-                        productSpecRepository.findById(product.getProductId()).orElse(null)))
+                        specByProductId.get(product.getProductId())))
                 .toList();
     }
 

@@ -102,4 +102,7 @@ public interface ProductRepository extends JpaRepository<Product, Integer>, JpaS
            "WHERE p.isDeleted = false AND p.isActive = true AND p.stockQuantity > 0 AND c.parent IS NOT NULL " +
            "GROUP BY c.categoryId")
     List<Object[]> findWishlistCountByActiveCategory();
+
+    @EntityGraph(attributePaths = {"category", "category.parent"})
+    List<Product> findByIsDeletedFalseOrderByProductIdAsc();
 }
