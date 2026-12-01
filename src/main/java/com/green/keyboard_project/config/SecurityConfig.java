@@ -2,6 +2,7 @@ package com.green.keyboard_project.config;
 
 import com.green.keyboard_project.security.JwtAuthenticationFilter;
 import com.green.keyboard_project.security.JwtTokenProvider;
+import com.green.keyboard_project.service.AccessTokenBlacklistService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -36,7 +37,8 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider jwtTokenProvider) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider jwtTokenProvider,
+                                                   AccessTokenBlacklistService blacklistService) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)            // 쿠키 SameSite=Lax로 CSRF 대응
                 .cors(Customizer.withDefaults())
@@ -56,7 +58,7 @@ public class SecurityConfig {
                         // 주문 생성 및 단건 조회, 마이페이지 주문은 인증된 회원만 접근 가능
                         .requestMatchers(HttpMethod.POST, "/api/orders").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/orders/{orderId}", "/api/orders/number/{orderNumber}").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/orders/me/{orderNumber}/receipt").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/orders/me/{orderNumber}/receipt", "/api/orders/me/{orderNumber}/confirm").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/orders/me", "/api/orders/me/{orderNumber}").authenticated()
                         // 장바구니 및 커스텀 키캡 업로드/삭제 API 보호
                         .requestMatchers("/api/cart/**", "/api/custom-keycaps/**").authenticated()
@@ -78,7 +80,7 @@ public class SecurityConfig {
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint((req, res, ex) -> writeError(res, 401, "로그인이 필요합니다."))
                         .accessDeniedHandler((req, res, ex) -> writeError(res, 403, "접근 권한이 없습니다.")))
-                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider), UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, blacklistService), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 

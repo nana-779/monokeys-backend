@@ -38,6 +38,7 @@ public interface ProductRepository extends JpaRepository<Product, Integer>, JpaS
             """)
     List<StockRequirement> findOrderStockRequirements(@Param("orderId") int orderId);
 
+    // 먼저 잠근 트랜잭션이 끝난 뒤 다음 결제가 상품의 최신 수량과 판매 상태를 확인합니다.
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Product p where p.productId = :productId")
     Optional<Product> findByProductIdForUpdate(@Param("productId") int productId);

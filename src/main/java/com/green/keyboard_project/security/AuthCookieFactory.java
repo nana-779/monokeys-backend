@@ -1,6 +1,7 @@
 package com.green.keyboard_project.security;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
 
@@ -15,6 +16,10 @@ public class AuthCookieFactory {
     public static final String REFRESH_COOKIE = "refresh_token";
 
     private final JwtTokenProvider jwtTokenProvider;
+
+    // 쿠키를 HTTPS에서만 보낼지 여부. 설정이 없으면 true(안전한 쪽)
+    @Value("${auth.cookie.secure:true}")
+    private boolean secureCookie;
 
     public ResponseCookie accessCookie(String token) {
         return build(ACCESS_COOKIE, token, Duration.ofMillis(jwtTokenProvider.getAccessExpirationMs()));
@@ -36,7 +41,7 @@ public class AuthCookieFactory {
         return ResponseCookie.from(name, value)
                 .httpOnly(true)   // 자바스크립트에서 읽을 수 없음 (XSS 방지)
                 .sameSite("Lax")  // 다른 사이트 요청에는 미전송 (CSRF 방지)
-                .secure(false)    // 로컬(http) 개발용. 배포(https) 시 true
+                .secure(secureCookie)  // 로컬은 false, 배포는 true (설정 파일에서 정함)
                 .path("/")
                 .maxAge(maxAge)
                 .build();

@@ -5,6 +5,7 @@ import com.green.keyboard_project.entity.*;
 import com.green.keyboard_project.exceptions.InvalidStateException;
 import com.green.keyboard_project.exceptions.PaymentLockFailure;
 import com.green.keyboard_project.exceptions.ResourceConflictException;
+import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.repository.*;
 import com.green.keyboard_project.repository.cart.CartItemRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
@@ -146,7 +147,7 @@ class OrderPaymentIntegrationTests {
         assertThat(savedOrder(attempts.getFirst()).getOrderStatus()).isEqualTo(ORDERED);
         assertThat(cartItems(attempts.getFirst())).isEmpty();
         for (Order order : attempts.subList(1, customers)) {
-            assertThat(savedOrder(order).getOrderStatus()).isEqualTo(CANCELLED);
+            assertThat(savedOrder(order).getOrderStatus()).isEqualTo(FAILED);
             assertThat(payments.findByOrder_OrderId(order.getOrderId())).isEmpty();
             assertThat(cartItems(order)).hasSize(1);
         }
@@ -162,7 +163,7 @@ class OrderPaymentIntegrationTests {
         var approval = new BlockingApproval();
         when(pg.confirmPayment(eq(key(first)), anyString(), eq(AMOUNT))).thenAnswer(invocation -> {
             approval.await(null);
-            throw new InvalidStateException("토스 결제 승인이 거절되었습니다.");
+            throw new TossOrderConfirmClient.DeclinedApproval();
         });
         when(pg.confirmPayment(eq(key(second)), anyString(), eq(AMOUNT))).thenReturn(CARD_DONE);
 
@@ -179,7 +180,7 @@ class OrderPaymentIntegrationTests {
             assertThatThrownBy(() -> declined.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(InvalidStateException.class);
             assertThat(paid.get(10, TimeUnit.SECONDS).getOrderStatus()).isEqualTo("ORDERED");
         }
-        assertThat(savedOrder(first).getOrderStatus()).isEqualTo(PENDING);
+        assertThat(savedOrder(first).getOrderStatus()).isEqualTo(FAILED);
         assertThat(payments.findByOrder_OrderId(first.getOrderId())).isEmpty();
         assertThat(cartItems(first)).hasSize(1);
         assertThat(stock(product)).isZero();
@@ -223,7 +224,7 @@ class OrderPaymentIntegrationTests {
             Future<?> cancelled;
             try {
                 await(approval.entered);
-                cancelled = pool.submit(() -> service.failPayment(userId(order), order.getOrderNumber(), "fixture"));
+                cancelled = pool.submit(() -> service.failPayment(userId(order), order.getOrderNumber(), "USER_CANCEL", "fixture"));
                 assertThrows(TimeoutException.class, () -> cancelled.get(150, TimeUnit.MILLISECONDS));
             } finally {
                 approval.release.countDown();
@@ -239,8 +240,26 @@ class OrderPaymentIntegrationTests {
     void approvalAfterCancellationNeverCallsPg() {
         Product product = product(1);
         Order order = orderFor(product);
-        service.failPayment(userId(order), order.getOrderNumber(), "fixture");
-        assertThatThrownBy(() -> complete(order)).isInstanceOf(InvalidStateException.class);
+        service.failPayment(userId(order), order.getOrderNumber(), "USER_CANCEL", "fixture");
+        assertThat(orders.findById(order.getOrderId())).isEmpty();
+        assertThat(items.findByOrder(order)).isEmpty();
+        assertThatThrownBy(() -> complete(order)).isInstanceOf(ResourceNotFoundException.class);
+        assertThat(stock(product)).isEqualTo(1);
+        assertThat(cartItems(order)).hasSize(1);
+        verifyNoInteractions(pg);
+    }
+
+    @Test
+    void failureCodeKeepsAnUnpaidOrderAndDoesNotChangeStock() {
+        Product product = product(1);
+        Order order = orderFor(product);
+        service.failPayment(userId(order), order.getOrderNumber(), "CONFIRM_FAILED", "browser timeout");
+        assertThat(savedOrder(order).getOrderStatus()).isEqualTo(PENDING);
+
+        service.failPayment(userId(order), order.getOrderNumber(), "PAY_PROCESS_ABORTED", "fixture");
+
+        assertThat(savedOrder(order).getOrderStatus()).isEqualTo(FAILED);
+        assertThat(items.findByOrder(order)).hasSize(1);
         assertThat(stock(product)).isEqualTo(1);
         assertThat(cartItems(order)).hasSize(1);
         verifyNoInteractions(pg);
@@ -262,7 +281,7 @@ class OrderPaymentIntegrationTests {
         Order shortOrder = orderFor(shortStock);
         addBuilds(shortOrder, shortStock, product(2));
         assertThatThrownBy(() -> complete(shortOrder)).hasMessage(STOCK_SHORTAGE);
-        assertThat(savedOrder(shortOrder).getOrderStatus()).isEqualTo(CANCELLED);
+        assertThat(savedOrder(shortOrder).getOrderStatus()).isEqualTo(FAILED);
         assertThat(stock(shortStock)).isEqualTo(4);
         assertThat(cartItems(shortOrder)).hasSize(1);
         verify(pg).confirmPayment(key(order), order.getOrderNumber(), AMOUNT);
@@ -293,7 +312,7 @@ class OrderPaymentIntegrationTests {
             assertThatThrownBy(() -> waiting.get(10, TimeUnit.SECONDS))
                     .cause().isInstanceOf(InvalidStateException.class).hasMessage(STOCK_SHORTAGE);
         }
-        assertThat(savedOrder(build).getOrderStatus()).isEqualTo(CANCELLED);
+        assertThat(savedOrder(build).getOrderStatus()).isEqualTo(FAILED);
         assertThat(stock(shared)).isEqualTo(3);
         assertThat(stock(other)).isEqualTo(3);
         assertThat(cartItems(build)).hasSize(1);
@@ -324,7 +343,7 @@ class OrderPaymentIntegrationTests {
 
         assertThatThrownBy(() -> complete(order)).hasMessageContaining("입금 대기 중입니다.");
         assertThatThrownBy(() -> complete(order)).hasMessageContaining("입금 대기 중입니다.");
-        assertThatThrownBy(() -> service.failPayment(userId(order), order.getOrderNumber(), "fixture"))
+        assertThatThrownBy(() -> service.failPayment(userId(order), order.getOrderNumber(), "USER_CANCEL", "fixture"))
                 .hasMessageContaining("결제 기록이 있는 주문입니다.");
 
         Payment payment = payments.findByOrder_OrderId(order.getOrderId()).orElseThrow();
@@ -346,13 +365,16 @@ class OrderPaymentIntegrationTests {
         Product product = product(2);
         Order order = orderFor(product);
         when(pg.confirmPayment(anyString(), anyString(), anyInt()))
-                .thenThrow(new InvalidStateException("결제 승인 결과를 확인하지 못했습니다."));
-        assertThatThrownBy(() -> complete(order)).hasMessageContaining("결제 승인 결과를 확인하지 못했습니다.");
+                .thenThrow(new TossOrderConfirmClient.UncertainApproval(false));
+        when(pg.lookupCompletedPayment(key(order), order.getOrderNumber(), AMOUNT))
+                .thenThrow(new TossOrderConfirmClient.UncertainApproval(false));
+        assertThatThrownBy(() -> complete(order)).isInstanceOf(ResourceConflictException.class);
         assertThat(savedOrder(order).getOrderStatus()).isEqualTo(PENDING);
         assertThat(stock(product)).isEqualTo(2);
         assertThat(cartItems(order)).hasSize(1);
         assertThat(payments.findByOrder_OrderId(order.getOrderId())).isEmpty();
         verify(pg).confirmPayment(key(order), order.getOrderNumber(), AMOUNT);
+        verify(pg).lookupCompletedPayment(key(order), order.getOrderNumber(), AMOUNT);
         verifyNoMoreInteractions(pg);
     }
 
@@ -485,7 +507,7 @@ class OrderPaymentIntegrationTests {
         when(pg.lookupCompletedPayment(key(order), order.getOrderNumber(), AMOUNT))
                 .thenThrow(new TossOrderConfirmClient.UncertainApproval(false)).thenReturn(CARD_DONE);
         assertThatThrownBy(() -> complete(order)).isInstanceOf(ResourceConflictException.class);
-        assertThatThrownBy(() -> service.failPayment(userId(order), order.getOrderNumber(), "fixture"))
+        assertThatThrownBy(() -> service.failPayment(userId(order), order.getOrderNumber(), "USER_CANCEL", "fixture"))
                 .isInstanceOf(ResourceConflictException.class);
         assertThat(stock(product)).isEqualTo(1);
         assertThat(complete(order).getOrderStatus()).isEqualTo("ORDERED");
@@ -537,7 +559,7 @@ class OrderPaymentIntegrationTests {
     }
 
     @Test
-    void automaticCancellationOnlyCancelsExpiredUnpaidOrdersAndCanRunTwice() {
+    void automaticCancellationOnlyDeletesExpiredUnpaidOrdersAndCanRunTwice() {
         Product product = product(3);
         Order expired = expire(orderFor(product));
         Order recent = orderFor(product);
@@ -549,7 +571,8 @@ class OrderPaymentIntegrationTests {
         service.cancelExpiredPendingOrders();
         service.cancelExpiredPendingOrders();
 
-        assertThat(savedOrder(expired).getOrderStatus()).isEqualTo(CANCELLED);
+        assertThat(orders.findById(expired.getOrderId())).isEmpty();
+        assertThat(items.findByOrder(expired)).isEmpty();
         assertThat(savedOrder(recent).getOrderStatus()).isEqualTo(PENDING);
         assertThat(savedOrder(paid).getOrderStatus()).isEqualTo(ORDERED);
         assertThat(payments.findByOrder_OrderId(paid.getOrderId())).isPresent();
@@ -632,14 +655,14 @@ class OrderPaymentIntegrationTests {
                 await(locked);
                 service.cancelExpiredPendingOrders();
                 assertThat(savedOrder(blocked).getOrderStatus()).isEqualTo(PENDING);
-                assertThat(savedOrder(next).getOrderStatus()).isEqualTo(CANCELLED);
+                assertThat(orders.findById(next.getOrderId())).isEmpty();
             } finally {
                 release.countDown();
             }
             holder.get(10, TimeUnit.SECONDS);
         }
         service.cancelExpiredPendingOrders();
-        assertThat(savedOrder(blocked).getOrderStatus()).isEqualTo(CANCELLED);
+        assertThat(orders.findById(blocked.getOrderId())).isEmpty();
         assertThat(stock(product)).isEqualTo(1);
         verifyNoInteractions(pg);
     }

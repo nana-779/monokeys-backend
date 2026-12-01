@@ -54,6 +54,7 @@ public class OrderCancellationService {
         return execute(pending.target(), pending.amount(), request, () -> store.reserveWorkflow(pending, returned));
     }
 
+    // DB에 예약을 커밋한 요청만 PG로 보냅니다. 응답이 끊기면 같은 거래를 조회해 결과를 확인합니다.
     private Result execute(Target target, int amount, OrderCancellationRequest request,
                            java.util.function.IntSupplier reserve) {
         TossCancellationGateway gateway = configuredGateway();
@@ -125,6 +126,7 @@ public class OrderCancellationService {
         return reconcilePending(store.pendingWorkflow(id));
     }
 
+    // 이미 예약한 환불을 조회만 합니다. 결과 확인 요청은 PG 취소를 다시 보내지 않습니다.
     private Result reconcilePending(OrderCancellationStore.Pending pending) {
         TossCancellationGateway gateway = configuredGateway();
         Cancellation confirmed;
@@ -138,6 +140,7 @@ public class OrderCancellationService {
         return persistOutcome(pending.target(), pending.refundId(), pending.amount(), confirmed);
     }
 
+    // PG 취소 뒤 DB 저장에 실패하면 확인 대기를 유지해 같은 거래를 다시 대사할 수 있게 합니다.
     private Result persistOutcome(Target target, int refundId, int amount, Cancellation confirmed) {
         if (confirmed == null) {
             recordIssue(target, refundId, "REFUND_NOT_CONFIRMED", "PENDING_CONFIRMATION");

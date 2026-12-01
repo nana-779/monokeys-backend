@@ -115,8 +115,15 @@ public class UserService {
         return passwords.matches(password, user.getPassword());
     }
 
+    // 기존 호출(테스트 등) 호환용: 토큰 없이 부르면 블랙리스트 등록은 건너뜁니다.
     @Transactional
     public void withdraw(int userId, String password) {
+        withdraw(userId, password, null);
+    }
+
+    // 지금 쓰던 Access Token도 같은 트랜잭션에서 블랙리스트에 등록합니다. 등록이 실패하면 탈퇴 전체가 롤백됩니다.
+    @Transactional
+    public void withdraw(int userId, String password, String accessToken) {
         User user = users.findByIdForWithdrawal(userId).orElseThrow(UserService::inactive);
         WithdrawalAuth auth = requirePasswordMember(user);
         if (!passwords.matches(password, user.getPassword())) {
@@ -131,6 +138,7 @@ public class UserService {
         user.setDeletedAt(now());
         user.setUpdatedAt(user.getDeletedAt());
         auth.revokeRefreshTokens(userId);
+        auth.blacklistAccessToken(accessToken);
 
         if (cartItemRepository != null) {
             cartItemRepository.deleteByUser(user);
@@ -169,8 +177,9 @@ public class UserService {
 
     // 비밀번호 변경: 현재 비밀번호를 확인한 뒤 바꾸고, Refresh Token을 지워 새 비밀번호로 다시 로그인하게 합니다.
     // 탈퇴와 같은 본인 확인(requirePasswordMember)과 토큰 삭제(revokeRefreshTokens)를 재사용합니다.
+    // 지금 쓰던 Access Token도 같은 트랜잭션에서 블랙리스트에 등록합니다. 등록이 실패하면 비밀번호 변경 전체가 롤백됩니다.
     @Transactional
-    public void changePassword(int userId, PasswordChangeRequest request) {
+    public void changePassword(int userId, PasswordChangeRequest request, String accessToken) {
         User user = users.findById(userId).orElseThrow(UserService::inactive);
         WithdrawalAuth auth = requirePasswordMember(user);
         if (!passwords.matches(request.currentPassword(), user.getPassword())) {
@@ -179,6 +188,7 @@ public class UserService {
         user.setPassword(passwords.encode(request.newPassword()));
         user.setUpdatedAt(now());
         auth.revokeRefreshTokens(userId);
+        auth.blacklistAccessToken(accessToken);
     }
 
     private WithdrawalAuth requirePasswordMember(User user) {

@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -643,5 +644,83 @@ class BuildControllerIntegrationTests {
         assertThatThrownBy(() -> cartService.resolveCartItemsForOrder(user.getUserId(), cartItemIds))
                 .isInstanceOf(InvalidStateException.class)
                 .hasMessageContaining("재고가 부족합니다");
+    }
+
+    @Test
+    void cartUpdateRejectsQuantityExceedingSharedPartStockAndExposesTotalStock() throws Exception {
+        Cookie[] cookies = signupAndLogin("cart-shared-stock@example.com");
+
+        String buildBody = """
+                {
+                  "buildName": "공유 재고 검증 빌드",
+                  "housingProductId": %d,
+                  "pcbProductId": %d,
+                  "switchProductId": %d,
+                  "keycapProductId": %d,
+                  "includeAssembly": true
+                }
+                """.formatted(
+                housing87.getProductId(),
+                pcb87Wireless.getProductId(),
+                switchLinear5Pin.getProductId(),
+                keycapPbt.getProductId()
+        );
+
+        String buildRes = mvc.perform(post("/api/builds/manual")
+                        .cookie(cookies)
+                        .contentType("application/json")
+                        .content(buildBody))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        int buildId = objectMapper.readTree(buildRes).path("data").path("buildId").asInt();
+
+        // housing87 총 재고 10개 중 단품 6개 + 빌드 4개 담기 (= 합계 10개)
+        mvc.perform(post("/api/cart").cookie(cookies).contentType("application/json")
+                        .content("{\"productId\":" + housing87.getProductId() + ",\"quantity\":6}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/cart").cookie(cookies).contentType("application/json")
+                        .content("{\"manualBuildId\":" + buildId + ",\"quantity\":4}"))
+                .andExpect(status().isOk());
+
+        String cartJson = mvc.perform(get("/api/cart").cookie(cookies))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode items = objectMapper.readTree(cartJson).path("data");
+        int standaloneId = -1;
+        int buildCartId = -1;
+        for (JsonNode row : items) {
+            if (!row.path("manualBuildId").isNull()) {
+                buildCartId = row.path("cartItemId").asInt();
+                assertThat(row.path("stockQuantity").asInt()).isEqualTo(4);
+                assertThat(row.path("totalStockQuantity").asInt()).isEqualTo(10);
+                assertThat(row.path("partDetails").get(0).path("stockQuantity").asInt()).isEqualTo(10);
+            } else {
+                standaloneId = row.path("cartItemId").asInt();
+                assertThat(row.path("stockQuantity").asInt()).isEqualTo(6);
+                assertThat(row.path("totalStockQuantity").asInt()).isEqualTo(10);
+            }
+        }
+        assertThat(standaloneId).isPositive();
+        assertThat(buildCartId).isPositive();
+
+        // 단품 6개 + 빌드 5개(=11개 > 10개) 요청 시 조용히 4로 덮어쓰지 않고 400 거부해야 함
+        mvc.perform(patch("/api/cart/" + buildCartId)
+                        .cookie(cookies)
+                        .contentType("application/json")
+                        .content("{\"quantity\":5}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        // 빌드 수량 그대로 4개 유지 확인
+        String afterJson = mvc.perform(get("/api/cart").cookie(cookies))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        for (JsonNode row : objectMapper.readTree(afterJson).path("data")) {
+            if (row.path("cartItemId").asInt() == buildCartId) {
+                assertThat(row.path("quantity").asInt()).isEqualTo(4);
+            }
+        }
     }
 }

@@ -75,6 +75,7 @@ public class CartService {
                         .name(product.getName())
                         .price(product.getBasePrice())
                         .stockQuantity(remainingStock)
+                        .totalStockQuantity(product.getStockQuantity())
                         .thumbnailUrl(product.getThumbnailUrl())
                         .customDesignData(item.getCustomDesignData())
                         .build();
@@ -233,23 +234,13 @@ public class CartService {
             Product product = item.getProduct();
             validateOnSale(product);
             int availableStock = snapshot.availableStock(product, item);
-            if (availableStock <= 0) {
-                throw new InvalidStateException("해당 상품의 재고가 모두 소진되었습니다.");
-            }
-            if (quantity > availableStock) {
-                quantity = availableStock;
-            }
+            validateRequestedCartQuantity(quantity, availableStock, "해당 상품의 재고가 모두 소진되었습니다.");
         }
         // 커스텀 키보드(수동/자동) 수량 변경 검증
         else if (item.getManualBuild() != null || item.getAutoBuild() != null) {
             List<Product> parts = snapshot.partsOf(item);
             int availableStock = snapshot.availableBuildStock(parts, item);
-            if (availableStock <= 0) {
-                throw new InvalidStateException("부품 재고가 모두 소진되었습니다.");
-            }
-            if (quantity > availableStock) {
-                quantity = availableStock;
-            }
+            validateRequestedCartQuantity(quantity, availableStock, "부품 재고가 모두 소진되었습니다.");
         }
 
         item.setQuantity(quantity);
@@ -424,6 +415,10 @@ public class CartService {
         }
     }
 
+    /**
+     * 일반 상품과 조립 부품이 공유하는 수량을 상품별로 합산한 뒤 오름차순으로 잠급니다.
+     * 주문끼리 상품을 서로 역순으로 기다리는 일을 줄이고, 각 잠금은 호출자의 커밋 또는 롤백까지 유지합니다.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<Product, Integer> lockOrderStock(int orderId) {
         var requirements = productRepository.findOrderStockRequirements(orderId);
@@ -446,6 +441,7 @@ public class CartService {
         return stock;
     }
 
+    // 차감과 같은 계산을 사용합니다. 배송 전 확정 취소인지와 중복 여부는 환불 트랜잭션에서 확인합니다.
     @Transactional(propagation = Propagation.MANDATORY)
     public void restoreStockForOrder(int orderId) {
         lockOrderStock(orderId).forEach((product, quantity) ->
@@ -661,6 +657,11 @@ public class CartService {
                 .filter(Objects::nonNull)
                 .toList();
         int maxStock = snapshot.availableBuildStock(parts, currentItem);
+        int minTotalPartStock = parts.stream()
+                .filter(Objects::nonNull)
+                .mapToInt(Product::getStockQuantity)
+                .min()
+                .orElse(0);
         String thumb = extractThumbnail(parts);
         List<Integer> partIds = parts.stream().map(Product::getProductId).toList();
         List<CartBuildPartResponse> partDetails = partEntries.stream()
@@ -670,9 +671,11 @@ public class CartService {
                         .partType(entry.product().getDerivedPartType())
                         .name(entry.product().getName())
                         .unitPrice(entry.unitPrice())
+                        .stockQuantity(entry.product().getStockQuantity())
                         .build())
                 .toList();
         return builder.stockQuantity(maxStock)
+                .totalStockQuantity(minTotalPartStock)
                 .thumbnailUrl(thumb)
                 .partProductIds(partIds)
                 .partDetails(partDetails);
@@ -811,6 +814,15 @@ public class CartService {
                     log.warn("상품을 찾을 수 없습니다. productId={}", productId);
                     return new ResourceNotFoundException("상품을 찾을 수 없습니다.");
                 });
+    }
+
+    private void validateRequestedCartQuantity(int quantity, int availableStock, String emptyStockMessage) {
+        if (availableStock <= 0) {
+            throw new InvalidStateException(emptyStockMessage);
+        }
+        if (quantity > availableStock) {
+            throw new InvalidStateException("현재 담을 수 있는 최대 수량은 " + availableStock + "개입니다.");
+        }
     }
 
     private void validateOnSale(Product product) {

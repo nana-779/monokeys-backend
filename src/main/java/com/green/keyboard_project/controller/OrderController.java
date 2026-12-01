@@ -51,6 +51,13 @@ public class OrderController {
         return ApiResponse.ok();
     }
 
+    /** 수령 확인을 마친 본인 주문을 구매 확정(CONFIRMED) 상태로 전환합니다. */
+    @PostMapping("/me/{orderNumber}/confirm")
+    public ApiResponse<Void> confirmMyOrder(@PathVariable String orderNumber, @AuthenticationPrincipal Integer userId) {
+        orderService.confirmMyOrder(userId, orderNumber);
+        return ApiResponse.ok();
+    }
+
     @GetMapping("/me")
     public ResponseEntity<ApiResponse<List<MyOrderSummary>>> getMyOrders(
             @AuthenticationPrincipal Integer userId

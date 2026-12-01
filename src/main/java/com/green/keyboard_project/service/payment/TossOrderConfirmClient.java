@@ -69,6 +69,7 @@ public class TossOrderConfirmClient {
 
     /**
      * 토스의 최종 승인 응답을 검증하고 결제 완료와 계좌 발급을 구분합니다.
+     * 확정 거절 외에는 승인 여부가 불명확할 수 있으므로 호출자가 조회로 확인하게 합니다.
      */
     public Approval confirmPayment(String paymentKey, String orderNumber, int amount) {
         if (secretKey.isBlank()) {
@@ -91,7 +92,7 @@ public class TossOrderConfirmClient {
             return validate(responseBody, paymentKey, orderNumber, amount, true);
         } catch (RestClientResponseException e) {
             if (e.getStatusCode().value() == 400 && isDecline(e.getResponseBodyAsString())) {
-                throw new InvalidStateException("토스 결제 승인이 거절되었습니다.");
+                throw new DeclinedApproval();
             }
             throw uncertain(orderNumber, "HTTP " + e.getStatusCode().value());
         } catch (RestClientException | JacksonException e) {
@@ -99,6 +100,7 @@ public class TossOrderConfirmClient {
         }
     }
 
+    /** 저장 실패나 응답 소실 이후에 승인 API를 호출하지 않고 결제 키로 결과만 조회합니다. */
     public Approval lookupCompletedPayment(String paymentKey, String orderNumber, int amount) {
         if (secretKey.isBlank()) throw uncertain(orderNumber, "lookup credentials unavailable");
         try {
@@ -110,6 +112,7 @@ public class TossOrderConfirmClient {
         }
     }
 
+    // 같은 주문·키·금액·통화의 응답인지 확인한 뒤에만 DB 저장에 사용할 결과로 전달합니다.
     private Approval validate(String responseBody, String paymentKey, String orderNumber, int amount,
                               boolean allowIssuance) {
         if (responseBody == null || responseBody.isBlank()) {
@@ -165,6 +168,13 @@ public class TossOrderConfirmClient {
     private UncertainApproval uncertain(String orderNumber, String detail, boolean mismatch) {
         log.warn("토스 결제 결과 확인 필요: orderNumber={}, detail={}", orderNumber, detail);
         return new UncertainApproval(mismatch);
+    }
+
+    /** 토스가 명시적으로 승인 거절을 응답한 경우입니다. */
+    public static final class DeclinedApproval extends InvalidStateException {
+        public DeclinedApproval() {
+            super("토스 결제 승인이 거절되었습니다.");
+        }
     }
 
     public static final class UncertainApproval extends InvalidStateException {

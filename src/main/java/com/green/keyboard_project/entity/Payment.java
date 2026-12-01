@@ -53,7 +53,7 @@ public class Payment {
     }
 
     public enum PaymentStatusType {
-        READY, PAID, FAILED, CANCELLED
+        READY, PAID, CANCELLED
     }
 
 }

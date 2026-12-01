@@ -19,6 +19,7 @@ import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.repository.AutoBuildItemRepository;
 import com.green.keyboard_project.repository.ManualBuildItemRepository;
+import com.green.keyboard_project.repository.RefundRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
 import com.green.keyboard_project.repository.payment.PaymentRepository;
 import com.green.keyboard_project.repository.cart.CartItemRepository;
@@ -26,11 +27,14 @@ import com.green.keyboard_project.repository.orders.OrderItemRepository;
 import com.green.keyboard_project.repository.orders.OrderRepository;
 import com.green.keyboard_project.repository.UserRepository;
 import com.green.keyboard_project.service.payment.TossOrderConfirmClient;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -49,6 +53,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 @RequiredArgsConstructor
 @Slf4j
 public class OrderService {
+    private static final Set<String> UNCONFIRMED_FAILURE_CODES = Set.of(
+            "CONFIRM_FAILED", "NETWORK_ERROR", "TIMEOUT", "PROVIDER_STATUS_UNHEALTHY",
+            "FAILED_INTERNAL_SYSTEM_PROCESSING", "FAILED_PAYMENT_INTERNAL_SYSTEM_PROCESSING", "UNKNOWN");
     private static final String STOCK_SHORTAGE = "상품의 재고가 부족합니다.";
     private static final String AWAITING_DEPOSIT = "가상계좌가 발급되어 입금 대기 중입니다. 주문 내역을 확인해 주세요.";
     private static final String PAYMENT_REVIEW = "결제 결과를 확인하지 못했습니다. 다시 결제하지 말고 관리자에게 문의해 주세요.";
@@ -59,8 +66,10 @@ public class OrderService {
     private final UserRepository userRepository;           // 주문자 회원(User) 조회용
     private final CartItemRepository cartItemRepository;    // 장바구니(Cart) 조회용
     private final PaymentRepository paymentRepository;     // 결제(Payment) 데이터 접근 계층
+    private final RefundRepository refundRepository;       // 취소·반품(Refund) 이력 확인용
     private final TossOrderConfirmClient tossOrderConfirmClient; // 토스페이먼츠 서버 최종 승인 클라이언트
     private final OrderDeliveryRepository orderDeliveryRepository; // order_delivery에 접근
+    private final EntityManager entityManager;             // 결제 잠금 후 최신 주문 상태 재조회용
 
     private final ManualBuildItemRepository manualBuildItemRepository;
     private final AutoBuildItemRepository autoBuildItemRepository;
@@ -215,13 +224,70 @@ public class OrderService {
         }
     }
 
+    /**
+     * 수령 확인이 끝난 본인 주문을 구매 확정(CONFIRMED) 상태로 전환합니다.
+     * 환불 요청과 동시에 실행될 때 상태가 꼬이지 않도록 Payment 행에 쓰기 잠금을 먼저 잡습니다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void confirmMyOrder(Integer userId, String orderNumber) {
+        if (userId == null) {
+            throw new UnauthenticatedException("로그인이 필요합니다.");
+        }
+        Order order = orderRepository.findByOrderNumberAndUser_UserIdAndUser_IsDeletedFalse(orderNumber, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("주문을 찾을 수 없습니다."));
+
+        Payment payment = paymentRepository.findLockedByOrderId(order.getOrderId())
+                .orElseThrow(() -> new InvalidStateException("결제 완료된 주문만 구매 확정할 수 있습니다."));
+        // 결제 잠금을 기다리는 동안 주문이 바뀔 수 있어 캐시된 상태를 버리고 다시 읽습니다.
+        entityManager.refresh(order, LockModeType.PESSIMISTIC_WRITE);
+
+        if (payment.getPaymentStatus() != Payment.PaymentStatusType.PAID || payment.getCancelledAt() != null) {
+            throw new InvalidStateException("결제 완료된 주문만 구매 확정할 수 있습니다.");
+        }
+        if (order.getOrderStatus() == Order.OrderStatusType.CONFIRMED) {
+            throw new InvalidStateException("이미 구매 확정된 주문입니다.");
+        }
+        if (order.getOrderStatus() != Order.OrderStatusType.ORDERED) {
+            throw new InvalidStateException("현재 주문 상태에서는 구매 확정할 수 없습니다.");
+        }
+
+        OrderDelivery delivery = orderDeliveryRepository.findByOrder_OrderId(order.getOrderId())
+                .orElseThrow(() -> new InvalidStateException("수령 확인을 완료한 주문만 구매 확정할 수 있습니다."));
+        if (delivery.getDeliveryStatus() != OrderDelivery.DeliveryStatusType.DELIVERED
+                || delivery.getReceiptConfirmedAt() == null) {
+            throw new InvalidStateException("수령 확인을 완료한 주문만 구매 확정할 수 있습니다.");
+        }
+
+        boolean hasActiveOrCompletedRefund = refundRepository
+                .findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId())
+                .stream()
+                .map(Refund::getStatus)
+                .anyMatch(OrderService::isBlockingRefundStatus);
+        if (hasActiveOrCompletedRefund) {
+            throw new InvalidStateException("취소 또는 반품 처리 중이거나 환불 완료된 주문은 구매 확정할 수 없습니다.");
+        }
+
+        order.setOrderStatus(Order.OrderStatusType.CONFIRMED);
+    }
+
+    private static boolean isBlockingRefundStatus(Refund.RefundStatusType status) {
+        return status == Refund.RefundStatusType.REQUESTED
+                || status == Refund.RefundStatusType.PENDING_APPROVAL
+                || status == Refund.RefundStatusType.AWAITING_RETURN
+                || status == Refund.RefundStatusType.COMPLETED;
+    }
+
     @Scheduled(fixedDelay = 10, timeUnit = TimeUnit.MINUTES)
     @Transactional
     public void completeOverdueDeliveries() {
         orderDeliveryRepository.completeOverdueDeliveries();
     }
 
-    @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
+    /**
+     * 30분 지난 미결제 주문을 각자 별도 트랜잭션에서 정리합니다.
+     * 한 주문이 결제 중이거나 잠금 대기가 길어져도 다른 주문 정리를 이어갈 수 있습니다.
+     */
+    @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.MINUTES)
     public void cancelExpiredPendingOrders() {
         LocalDateTime cutoff = LocalDateTime.now().minusMinutes(30);
         var transaction = new TransactionTemplate(transactionManager);
@@ -239,12 +305,12 @@ public class OrderService {
     private void cancelExpiredOrder(int orderId, LocalDateTime cutoff) {
         var order = orderRepository.findByOrderIdForUpdate(orderId).orElse(null);
         if (order == null || order.getOrderStatus() != Order.OrderStatusType.PENDING
-                || !order.getCreatedAt().isBefore(cutoff)
+                || order.getCreatedAt().isAfter(cutoff)
                 || unresolvedApprovals.containsKey(order.getOrderNumber())
                 || paymentRepository.findByOrder_OrderId(orderId).isPresent()) {
             return;
         }
-        order.setOrderStatus(Order.OrderStatusType.CANCELLED);
+        deletePendingOrder(order);
     }
 
     // 회원 번호가 없는 요청은 조회를 시작하기 전에 막습니다.
@@ -361,10 +427,12 @@ public class OrderService {
         return processPayment(userId, orderNumber, paymentKey, amount, false);
     }
 
+    /** 토스의 승인 결과를 조회해 주문을 복구합니다. 승인 요청을 다시 전송하지 않습니다. */
     public OrderResponse recoverPayment(Integer userId, String orderNumber, String paymentKey, int amount) {
         return processPayment(userId, orderNumber, paymentKey, amount, true);
     }
 
+    // DB 커밋 중 실패해도 콜백 밖에서 감지합니다. PG 호출 뒤 실패하면 별도 트랜잭션에서 조회만 합니다.
     private OrderResponse processPayment(Integer userId, String orderNumber, String paymentKey, int amount,
                                          boolean lookupOnly) {
         var attempt = new PaymentAttempt();
@@ -386,14 +454,15 @@ public class OrderService {
                 log.warn("승인 후 결제 저장 상태 확인 필요: orderNumber={}", orderNumber);
                 return recoverPayment(userId, orderNumber, paymentKey, amount);
             }
-            if ((lookupOnly || attempt.recovering) && !(failure instanceof AuthorizationFailureException)
+            if ((lookupOnly || attempt.recovering) && !(failure instanceof CommittedPaymentStateException)
+                    && !(failure instanceof AuthorizationFailureException)
                     && !(failure instanceof UnauthenticatedException) && !(failure instanceof ResourceNotFoundException)) {
                 log.warn("결제 복구 결과 관리자 확인 필요: orderNumber={}", orderNumber);
                 throw new ResourceConflictException(PAYMENT_REVIEW);
             }
             if (!PaymentLockFailure.matches(failure)) throw failure;
-            throw new ResourceConflictException(attempt.pgStarted
-                    ? PaymentLockFailure.CHECK_MESSAGE : PaymentLockFailure.RETRY_MESSAGE);
+            if (attempt.pgStarted) throw new ResourceConflictException(PaymentLockFailure.CHECK_MESSAGE);
+            throw new PaymentLockFailure.BeforeApproval();
         }
     }
 
@@ -411,6 +480,9 @@ public class OrderService {
         boolean recovering = lookupOnly || pending != null;
         attempt.recovering = recovering;
 
+        if (order.getOrderStatus() == Order.OrderStatusType.FAILED) {
+            throw new CommittedPaymentStateException("이미 결제에 실패한 주문입니다.");
+        }
         if (order.getOrderStatus() == Order.OrderStatusType.CANCELLED || order.getOrderStatus() == Order.OrderStatusType.REFUNDED) {
             if (recovering) throw new ResourceConflictException(PAYMENT_REVIEW);
             throw new InvalidStateException("이미 취소된 주문입니다.");
@@ -445,21 +517,26 @@ public class OrderService {
             if (pending != null && !pending.paymentKey().equals(paymentKey)) {
                 throw new ResourceConflictException(PAYMENT_REVIEW);
             }
-            if (pending == null) unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, false));
             approval = tossOrderConfirmClient.lookupCompletedPayment(paymentKey, orderNumber, amount);
             if (approval.status() != TossOrderConfirmClient.ApprovalStatus.DONE
                     || pending != null && pending.mismatch()) {
                 throw new ResourceConflictException(PAYMENT_REVIEW);
             }
+            // 조회로 승인 완료를 확인한 주문도 DB 저장이 끝날 때까지 만료 삭제를 막습니다.
+            if (pending == null) unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, false));
         }
 
+        // 주문을 잠근 상태에서 상품을 번호순으로 잠급니다. 기다린 요청은 최신 재고를 검사하고,
+        // 부족하면 PG를 호출하지 않습니다. 결제 성공까지 재고는 차감하지 않습니다.
         Map<Product, Integer> stock = cartService.lockOrderStock(order.getOrderId());
         if (stock.keySet().stream().anyMatch(product -> product.isDeleted() || !product.isActive())) {
-            throw new InvalidStateException("판매 중인 상품이 아닙니다.");
+            if (recovering) throw new ResourceConflictException(PAYMENT_REVIEW);
+            order.setOrderStatus(Order.OrderStatusType.FAILED);
+            throw new CommittedPaymentStateException("판매 중인 상품이 아닙니다.");
         }
         if (stock.entrySet().stream().anyMatch(entry -> entry.getKey().getStockQuantity() < entry.getValue())) {
             if (recovering) throw new ResourceConflictException(PAYMENT_REVIEW);
-            order.setOrderStatus(Order.OrderStatusType.CANCELLED);
+            order.setOrderStatus(Order.OrderStatusType.FAILED);
             throw new CommittedPaymentStateException(STOCK_SHORTAGE);
         }
         List<OrderItem> items = orderItemRepository.findByOrder(order);
@@ -472,9 +549,14 @@ public class OrderService {
             } catch (TossOrderConfirmClient.UncertainApproval failure) {
                 if (failure.isMismatch()) unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, true));
                 throw failure;
-            } catch (InvalidStateException declined) {
+            } catch (TossOrderConfirmClient.DeclinedApproval declined) {
                 unresolvedApprovals.remove(orderNumber);
-                throw declined;
+                order.setOrderStatus(Order.OrderStatusType.FAILED);
+                throw new CommittedPaymentStateException(declined.getMessage());
+            } catch (InvalidStateException unavailable) {
+                // PG 자격 증명이 없어 호출할 수 없는 로컬 오류입니다.
+                unresolvedApprovals.remove(orderNumber);
+                throw unavailable;
             }
         }
         logUncommittedApproval(orderNumber, approval.status());
@@ -533,10 +615,10 @@ public class OrderService {
     }
 
     /**
-     * 결제 실패 또는 중간 취소 시 주문 상태를 CANCELLED(취소됨)로 변경
+     * 결제 실패시 실패(FAILED)로 변경 및 결제 취소시 DB에서 삭제
      */
     @Transactional
-    public void failPayment(Integer userId, String orderNumber, String reason) {
+    public void failPayment(Integer userId, String orderNumber, String code, String reason) {
         if (userId == null) {
             throw new UnauthenticatedException("결제 취소를 진행하려면 로그인이 필요합니다.");
         }
@@ -550,9 +632,26 @@ public class OrderService {
                 if (paymentRepository.findByOrder_OrderId(order.getOrderId()).isPresent()) {
                     throw new InvalidStateException("결제 기록이 있는 주문입니다. 주문 내역을 확인해 주세요.");
                 }
-                order.setOrderStatus(Order.OrderStatusType.CANCELLED);
+                // 이전 프론트의 승인 오류 통지에는 타임아웃도 포함됩니다. 확정 실패는 승인에서 직접 저장합니다.
+                if (code != null && UNCONFIRMED_FAILURE_CODES.contains(code.toUpperCase(Locale.ROOT))) return;
+                boolean isUserCancel = "USER_CANCEL".equalsIgnoreCase(code)
+                        || "PAY_PROCESS_CANCELED".equalsIgnoreCase(code)
+                        || "WIDGET_NOT_READY".equalsIgnoreCase(code);
+                if (isUserCancel) {
+                    // 결제 도중 취소로 주문 내역 삭제
+                    deletePendingOrder(order);
+                } else {
+                    // 결제 실패 기록 저장
+                    order.setOrderStatus(Order.OrderStatusType.FAILED);
+                }
             }
         });
+    }
+
+    // 호출자는 주문을 잠그고 결제 기록이 없는 것을 확인했습니다. 미결제 주문은 재고를 차감한 적이 없습니다.
+    private void deletePendingOrder(Order order) {
+        orderItemRepository.deleteByOrder(order);
+        orderRepository.delete(order);
     }
 
     private Optional<Order> findOrderForCancellation(String orderNumber) {
@@ -627,6 +726,7 @@ public class OrderService {
                 && payment.getPaymentStatus() == Payment.PaymentStatusType.READY && payment.getPaidAt() == null;
     }
 
+    // 결제사 결과는 DB 롤백으로 되돌릴 수 없습니다. 실제 커밋이 끝났을 때만 미확정 표식을 지웁니다.
     private void logUncommittedApproval(String orderNumber, TossOrderConfirmClient.ApprovalStatus pgStatus) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override

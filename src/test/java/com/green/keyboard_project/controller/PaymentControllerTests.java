@@ -1,5 +1,6 @@
 package com.green.keyboard_project.controller;
 
+import com.green.keyboard_project.exceptions.PaymentLockFailure;
 import com.green.keyboard_project.service.OrderService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,7 +15,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class PaymentControllerTests {
@@ -47,6 +50,16 @@ class PaymentControllerTests {
         mvc.perform(completePayment("A".repeat(201))).andExpect(status().isBadRequest());
 
         verifyNoInteractions(orders);
+    }
+
+    @Test
+    void returnsExplicitRetryCodeWhenLockFailsBeforeApproval() throws Exception {
+        when(orders.completePayment(null, "ORDER-TEST", "fixture", 1000))
+                .thenThrow(new PaymentLockFailure.BeforeApproval());
+
+        mvc.perform(completePayment("fixture"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.code").value("PAYMENT_APPROVAL_RETRYABLE"));
     }
 
     private MockHttpServletRequestBuilder completePayment(String key) {
