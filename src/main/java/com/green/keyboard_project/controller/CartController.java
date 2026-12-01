@@ -120,4 +120,22 @@ public class    CartController {
         cartService.clearCart(userId);
         return ResponseEntity.ok(ApiResponse.ok("장바구니가 비워졌습니다."));
     }
+
+    /**
+     * 6. 장바구니 상품 선택 일괄 삭제 (DELETE /api/cart/items)
+     */
+    @DeleteMapping("/items")
+    public ResponseEntity<ApiResponse<String>> removeCartItems(
+            @AuthenticationPrincipal Integer userId,
+            @RequestBody List<Integer> cartItemIds
+    ) {
+        if (userId == null) {
+            throw new UnauthenticatedException("로그인이 필요합니다.");
+        }
+        if (cartItemIds == null || cartItemIds.isEmpty()) {
+            throw new InvalidStateException("삭제할 장바구니 항목을 선택해 주세요.");
+        }
+        cartService.removeOrderedCartItems(userId, cartItemIds);
+        return ResponseEntity.ok(ApiResponse.ok("선택한 상품이 장바구니에서 삭제되었습니다."));
+    }
 }
