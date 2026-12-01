@@ -20,6 +20,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -32,6 +33,9 @@ import java.util.List;
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
+
+    // CSRF 토큰이 없거나 일치하지 않아 거절된 요청의 오류 코드 (응답 data.code)
+    public static final String CSRF_TOKEN_INVALID = "CSRF_TOKEN_INVALID";
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -87,7 +91,15 @@ public class SecurityConfig {
                 )
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint((req, res, ex) -> writeError(res, 401, "로그인이 필요합니다."))
-                        .accessDeniedHandler((req, res, ex) -> writeError(res, 403, "접근 권한이 없습니다.")))
+                        .accessDeniedHandler((req, res, ex) -> {
+                            // CSRF 토큰이 없거나 다르면 권한 오류와 구분되도록 분류 코드를 함께 응답
+                            // (프론트는 code로 판단해 토큰을 다시 받아 재시도)
+                            if (ex instanceof CsrfException) {
+                                writeError(res, 403, "유효하지 않은 요청입니다. 새로고침 후 다시 시도해 주세요.", CSRF_TOKEN_INVALID);
+                                return;
+                            }
+                            writeError(res, 403, "접근 권한이 없습니다.");
+                        }))
                 .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, blacklistService), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
@@ -122,9 +134,15 @@ public class SecurityConfig {
 
     // Security 단계 오류도 팀 ApiResponse 형식({ success, message })으로 응답
     private static void writeError(HttpServletResponse res, int status, String message) throws IOException {
+        writeError(res, status, message, null);
+    }
+
+    // code가 있으면 data.code에 담음 (프론트 api-client가 data.code를 읽음)
+    private static void writeError(HttpServletResponse res, int status, String message, String code) throws IOException {
         res.setStatus(status);
         res.setContentType(MediaType.APPLICATION_JSON_VALUE);
         res.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        res.getWriter().write("{\"success\":false,\"message\":\"" + message + "\",\"data\":null}");
+        String data = code == null ? "null" : "{\"code\":\"" + code + "\"}";
+        res.getWriter().write("{\"success\":false,\"message\":\"" + message + "\",\"data\":" + data + "}");
     }
 }
