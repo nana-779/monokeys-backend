@@ -418,6 +418,11 @@ public class CartService {
      */
     @Transactional
     public void restoreStockForOrderItems(Collection<OrderItem> orderItems) {
+        restoreStockForOrderItems(orderItems, OrderItem::getQuantity);
+    }
+
+    @Transactional
+    public void restoreStockForOrderItems(Collection<OrderItem> orderItems, java.util.function.ToIntFunction<OrderItem> restoreQuantity) {
         if (orderItems == null || orderItems.isEmpty()) {
             return;
         }
@@ -435,19 +440,21 @@ public class CartService {
         Map<Integer, List<BuildPartEntry>> autoPartsById = loadAutoPartsByBuildIds(autoBuildIds);
 
         for (OrderItem item : orderItems) {
-            if (item == null || item.getQuantity() <= 0) {
+            if (item == null) continue;
+            int quantity = restoreQuantity.applyAsInt(item);
+            if (quantity <= 0) {
                 continue;
             }
             if (item.getProduct() != null) {
-                restoreProductsStock(List.of(item.getProduct()), item.getQuantity());
+                restoreProductsStock(List.of(item.getProduct()), quantity);
             } else if (item.getManualBuild() != null) {
                 List<Product> parts = manualPartsById.getOrDefault(item.getManualBuild().getManualBuildId(), List.of())
                         .stream().map(BuildPartEntry::product).toList();
-                restoreProductsStock(parts, item.getQuantity());
+                restoreProductsStock(parts, quantity);
             } else if (item.getAutoBuild() != null) {
                 List<Product> parts = autoPartsById.getOrDefault(item.getAutoBuild().getAutoBuildId(), List.of())
                         .stream().map(BuildPartEntry::product).toList();
-                restoreProductsStock(parts, item.getQuantity());
+                restoreProductsStock(parts, quantity);
             }
         }
     }

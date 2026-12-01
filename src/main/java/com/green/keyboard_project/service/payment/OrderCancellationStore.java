@@ -6,6 +6,7 @@ import static com.green.keyboard_project.entity.OrderDelivery.DeliveryStatusType
 
 import com.green.keyboard_project.dto.payment.OrderCancellationRequest;
 import com.green.keyboard_project.entity.Order;
+import com.green.keyboard_project.entity.OrderItem;
 import com.green.keyboard_project.entity.OrderDelivery;
 import com.green.keyboard_project.service.CartService;
 import com.green.keyboard_project.entity.Order.OrderStatusType;
@@ -34,6 +35,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 
 /** 기존 환불 테이블을 사용해 외부 호출 전후의 짧은 트랜잭션만 관리합니다. */
 @Service
@@ -56,11 +59,22 @@ public class OrderCancellationStore {
         @Override public String toString() { return "PendingCancellation[redacted]"; }
     }
 
-    public record WorkflowRequest(RequestType type, String reason, ReturnReasonType returnReason) {}
+    // 구매자는 주문 품목과 수량을 선택하고, 환불액은 서버가 계산합니다.
+    public record Selection(int orderItemId, int quantity) {}
+    public record ReturnItem(int orderItemId, String name, int quantity, int unitRefund, Integer assemblyFee) {
+        public int amountFor(int count) {
+            return Math.multiplyExact(unitRefund, count);
+        }
+    }
+    public record WorkflowRequest(RequestType type, String reason, ReturnReasonType returnReason, List<Selection> items) {
+        public WorkflowRequest(RequestType type, String reason, ReturnReasonType returnReason) {
+            this(type, reason, returnReason, null);
+        }
+    }
 
     public record WorkflowView(Integer id, String orderNumber, RefundStatusType status, RequestType type,
                                int amount, String reason, ReturnReasonType returnReason, String rejectionReason,
-                               LocalDateTime requestedAt, RequestType availableType) {}
+                               LocalDateTime requestedAt, RequestType availableType, List<ReturnItem> options, List<ReturnItem> selected) {}
 
     @Transactional(readOnly = true)
     public WorkflowView workflow(String orderNumber, Integer memberId) {
@@ -102,7 +116,30 @@ public class OrderCancellationStore {
         }
         var row = new Refund();
         row.setPayment(payment);
-        row.setAmount(target.total());
+        var options = refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()), request.type());
+        List<Selection> choices = request.items();
+
+        // 기존 전체 취소 요청은 아직 취소되지 않은 모든 품목을 선택
+        if (choices == null && request.type() == RequestType.CANCELLATION) {
+            choices = options.stream().map(option -> new Selection(option.orderItemId(), option.quantity())).toList();
+        }
+        if (choices == null || choices.isEmpty()) throw invalidWorkflow("환불할 상품을 선택해 주세요.");
+        Map<Integer, ReturnItem> byId = new HashMap<>();
+        options.forEach(option -> byId.put(option.orderItemId(), option));
+        int amount = 0;
+        for (Selection choice : choices) {
+            var option = choice == null ? null : byId.remove(choice.orderItemId());
+            if (option == null || choice.quantity() < 1 || choice.quantity() > option.quantity())
+                throw invalidWorkflow("환불 가능한 상품과 수량을 확인해 주세요.");
+            if (option.assemblyFee() != null && request.returnReason() == ReturnReasonType.CHANGE_OF_MIND)
+                throw invalidWorkflow("조립대행 상품은 불량 또는 오배송인 경우에만 반품할 수 있습니다.");
+            int lineAmount = option.amountFor(choice.quantity());
+            row.getLines().put(choice.orderItemId(), new Refund.Line(choice.quantity(), lineAmount));
+            amount = Math.addExact(amount, lineAmount);
+        }
+
+        if (amount <= 0 || amount > target.remaining()) throw invalidWorkflow("환불 금액을 확인해 주세요.");
+        row.setAmount(amount);
         row.setReason(reason);
         row.setRequestedAt(LocalDateTime.now(KOREA));
         row.setStatus(RefundStatusType.PENDING_APPROVAL);
@@ -153,7 +190,7 @@ public class OrderCancellationStore {
         checkExecutionStatus(row, returned);
         Payment payment = row.getPayment();
         Target current = workflowTarget(payment.getOrder(), payment, row.getRequestType(), row.getRefundId());
-        if (!expected.target().equals(current) || row.getAmount() != current.total()) {
+        if (!expected.target().equals(current) || row.getAmount() != expected.amount() || row.getAmount() > current.remaining()) {
             throw conflict("REFUND_BALANCE_CHANGED", "결제 정보가 변경됐습니다. 다시 확인해 주세요.");
         }
         row.setStatus(RefundStatusType.REQUESTED);
@@ -176,7 +213,7 @@ public class OrderCancellationStore {
             throw conflict("REFUND_IN_PROGRESS", "이미 진행 중인 취소 또는 반품 요청이 있습니다.");
         }
         int remaining = remainingBalance(payment.getPaidAmount(), history);
-        if (remaining != payment.getPaidAmount()) throw conflict("REFUND_BALANCE_CHANGED", "전액 환불 가능 금액을 확인해 주세요.");
+        if (remaining <= 0) throw conflict("REFUND_BALANCE_CHANGED", "남은 환불 금액을 확인해 주세요.");
         var delivery = deliveries.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
         if (type == RequestType.CANCELLATION && !beforeShipment(delivery)) {
             throw conflict("DELIVERY_REVIEW_REQUIRED", "배송 준비 중인 주문만 취소 요청할 수 있습니다.");
@@ -235,10 +272,47 @@ public class OrderCancellationStore {
         return new PaymentConfirmationException(400, "INVALID_REFUND_REQUEST", message);
     }
 
+    // 완료된 반품 수량을 제외해 품목별로 다시 신청할 수 있는 수량을 구함
+    private List<ReturnItem> refundOptions(Order order, List<Refund> history, RequestType type) {
+        Map<Integer, Integer> returned = new HashMap<>();
+        for (Refund refund : history) {
+            if (refund.getStatus() != RefundStatusType.COMPLETED) continue;
+            // 품목 기록이 없는 과거 환불은 남은 수량을 특정할 수 없어 재신청을 제한
+            if (refund.getLines().isEmpty()) return List.of();
+            refund.getLines().forEach((id, line) -> returned.merge(id, line.getQuantity(), Integer::sum));
+        }
+        List<ReturnItem> options = new java.util.ArrayList<>();
+        for (OrderItem item : items.findByOrder(order)) {
+            int remaining = item.getQuantity() - returned.getOrDefault(item.getOrderItemId(), 0);
+            if (remaining > 0) {
+                options.add(new ReturnItem(item.getOrderItemId(), item.getProductNameSnapshot(), remaining,
+                        type == RequestType.CANCELLATION ? item.getOrderedPrice() : refundableUnitPrice(item), item.getAssemblyFee()));
+            }
+        }
+        return options;
+    }
+
+    // 수령 후 반품 시 주문 당시 단가에서 조립대행비를 제외
+    private int refundableUnitPrice(OrderItem item) {
+        return Math.max(0, item.getOrderedPrice() - (item.getAssemblyFee() == null ? 0 : item.getAssemblyFee()));
+    }
+
     private WorkflowView view(Order order, Refund row, RequestType available) {
-        if (row == null) return new WorkflowView(null, order.getOrderNumber(), null, null, 0, null, null, null, null, available);
+        List<ReturnItem> options = List.of();
+        if (available != null) {
+            var payment = payments.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
+            options = refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()), available);
+        }
+        if (options.isEmpty()) available = null;
+        if (row == null) return new WorkflowView(null, order.getOrderNumber(), null, null, 0, null, null, null, null, available, options, List.of());
+        List<ReturnItem> selected = row.getLines().isEmpty() ? List.of() : items.findByOrder(order).stream()
+                .filter(item -> row.getLines().containsKey(item.getOrderItemId())).map(item -> {
+                    var line = row.getLines().get(item.getOrderItemId());
+                    return new ReturnItem(item.getOrderItemId(), item.getProductNameSnapshot(), line.getQuantity(),
+                            line.getAmount() / line.getQuantity(), item.getAssemblyFee());
+                }).toList();
         return new WorkflowView(row.getRefundId(), order.getOrderNumber(), row.getStatus(), row.getRequestType(),
-                row.getAmount(), row.getReason(), row.getReturnReasonType(), row.getRejectionReason(), row.getRequestedAt(), available);
+                row.getAmount(), row.getReason(), row.getReturnReasonType(), row.getRejectionReason(), row.getRequestedAt(), available, options, selected);
     }
 
     @Transactional(readOnly = true)
@@ -322,25 +396,40 @@ public class OrderCancellationStore {
         refund.setPgCancelTid(cancellation.transactionKey());
         refund.setRefundedAt(canceledAt);
         refund.setStatus(RefundStatusType.COMPLETED);
-        // 결제 잔액을 모두 취소한 경우에만 주문과 결제를 취소 완료로 바꿉니다.
-        if (cancellation.amount() == remaining) {
+        Order order = payment.getOrder();
+        // 조립 공임이 남을 수 있으므로 결제 잔액과 전체 품목 반품 여부를 따로 판단
+        boolean balanceExhausted = cancellation.amount() == remaining;
+        if (balanceExhausted) {
             payment.setPaymentStatus(PaymentStatusType.CANCELLED);
             payment.setCancelledAt(canceledAt);
-            
-            Order order = payment.getOrder();
-            order.setOrderStatus(OrderStatusType.CANCELLED);
-            if (refund.getRequestType() == RequestType.CANCELLATION) {
-                var delivery = deliveries.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
-                if (!beforeShipment(delivery)) {
-                    throw conflict("DELIVERY_REVIEW_REQUIRED", "발송 상태를 확인해야 재고를 복구할 수 있습니다.");
-                }
-                cartService.restoreStockForOrderItems(items.findByOrder(order));
-                delivery.setDeliveryStatus(OrderDelivery.DeliveryStatusType.CANCELLED);
-            } else if (refund.getRequestType() == RequestType.RETURN) {
+        }
+        if (refund.getRequestType() == RequestType.RETURN) {
+            boolean allItemsReturned = refund.getLines().isEmpty() ? balanceExhausted :
+                    refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(paymentId), RequestType.RETURN).isEmpty();
+            if (allItemsReturned) {
                 order.setOrderStatus(OrderStatusType.REFUNDED);
                 deliveries.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing)
                         .setDeliveryStatus(RETURNED);
             }
+        } else if (refund.getRequestType() == RequestType.CANCELLATION) {
+            var delivery = deliveries.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
+            if (!beforeShipment(delivery)) throw conflict("DELIVERY_REVIEW_REQUIRED", "발송 상태를 확인해야 재고를 복구할 수 있습니다.");
+            var orderedItems = items.findByOrder(order);
+            if (refund.getLines().isEmpty()) {
+                // 품목 기록을 남기기 전 접수된 전액 취소 요청
+                if (!balanceExhausted) throw conflict("REFUND_STATE_CHANGED", "취소할 품목을 확인해야 합니다.");
+                cartService.restoreStockForOrderItems(orderedItems);
+            } else {
+                Map<Integer, Integer> quantities = new HashMap<>();
+                refund.getLines().forEach((id, line) -> quantities.put(id, line.getQuantity()));
+                cartService.restoreStockForOrderItems(orderedItems, item -> quantities.getOrDefault(item.getOrderItemId(), 0));
+            }
+            if (balanceExhausted) {
+                order.setOrderStatus(OrderStatusType.CANCELLED);
+                delivery.setDeliveryStatus(OrderDelivery.DeliveryStatusType.CANCELLED);
+            }
+        } else if (balanceExhausted) {
+            order.setOrderStatus(OrderStatusType.CANCELLED);
         }
     }
 

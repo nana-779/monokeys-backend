@@ -31,6 +31,24 @@ public class Refund {
     @Column(name = "amount", nullable = false)
     private int amount;
 
+    // 환불 품목 한 줄에 신청 수량과 해당 수량의 환불액을 저장
+    @Embeddable
+    @Getter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Line {
+        @Column(nullable = false)
+        private int quantity;
+        @Column(nullable = false)
+        private int amount;
+    }
+
+    // 주문 품목 번호를 키로 사용해 같은 요청에 같은 품목이 중복되지 않도록
+    @ElementCollection
+    @CollectionTable(name = "refund_item", joinColumns = @JoinColumn(name = "refund_id"))
+    @MapKeyColumn(name = "order_item_id")
+    private java.util.Map<Integer, Line> lines = new java.util.LinkedHashMap<>();
+
     @Enumerated(EnumType.STRING)
     @Column(name = "request_type")
     private RequestType requestType;

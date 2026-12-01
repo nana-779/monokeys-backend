@@ -48,8 +48,10 @@ public class OrderCancellationService {
     @Transactional(propagation = Propagation.NEVER)
     public Result executeWorkflow(int id, boolean returned) {
         var pending = store.inspectWorkflow(id, returned);
-        var request = new OrderCancellationRequest(OrderCancellationRequest.Mode.FULL,
-                pending.reason(), null, pending.target().remaining(), null);
+        // 요청 금액이 남은 결제액보다 작으면 해당 금액만 결제사에 취소 요청
+        boolean partial = pending.amount() < pending.target().remaining();
+        var request = new OrderCancellationRequest(partial ? OrderCancellationRequest.Mode.PARTIAL : OrderCancellationRequest.Mode.FULL,
+                pending.reason(), partial ? pending.amount() : null, pending.target().remaining(), null);
         return execute(pending.target(), pending.amount(), request, () -> store.reserveWorkflow(pending, returned));
     }
 

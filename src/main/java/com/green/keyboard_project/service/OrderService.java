@@ -123,6 +123,13 @@ public class OrderService {
             orderItem.setProduct(line.product());
             orderItem.setManualBuild(line.manualBuild());
             orderItem.setAutoBuild(line.autoBuild());
+
+            // 반품 시 주문 당시 금액을 사용하도록 조립 공임을 주문 품목에 복사
+            if (line.manualBuild() != null && line.manualBuild().isIncludeAssembly()) {
+                orderItem.setAssemblyFee(line.manualBuild().getAssemblyFee());
+            } else if (line.autoBuild() != null && line.autoBuild().isIncludeAssembly()) {
+                orderItem.setAssemblyFee(line.autoBuild().getAssemblyFee());
+            }
             orderItem.setCustomDesignData(line.customDesignData());
             orderItem.setProductNameSnapshot(line.itemNameSnapshot());
             orderItem.setOrderedPrice(line.unitPrice());
@@ -165,9 +172,7 @@ public class OrderService {
         return toOrderResponse(savedOrder, itemsToSave);
     }
 
-    /**
-     * 전체 주문 목록 최신 등록순 조회
-     */
+    // 전체 주문 목록 최신 등록순 조회
     @Transactional(readOnly = true)
     public List<OrderResponse> getAllOrders() {
         List<Order> orders = orderRepository.findAllByOrderByCreatedAtDesc();
@@ -194,6 +199,7 @@ public class OrderService {
         return responses;
     }
 
+    // 사용자의 수령 확인
     @Transactional
     public void confirmMyDelivery(Integer userId, String orderNumber) {
         if (userId == null) throw new UnauthenticatedException("로그인이 필요합니다.");
@@ -224,7 +230,7 @@ public class OrderService {
         return readMyOrders(userId, null);
     }
 
-    /** 타인 주문과 존재하지 않는 주문에 같은 오류를 반환합니다. */
+    // 타인 주문과 존재하지 않는 주문에 같은 오류를 반환합니다.
     @Transactional(readOnly = true)
     public MyOrderDetail getMyOrder(Integer userId, String orderNumber) {
         var summary = readMyOrders(userId, orderNumber).stream().findFirst()
@@ -289,9 +295,7 @@ public class OrderService {
                 .toList();
     }
 
-    /**
-     * 주문 단건 조회 (주문 ID 기준)
-     */
+    // 주문 단건 조회 (주문 ID 기준)
     @Transactional(readOnly = true)
     public OrderResponse getOrderById(Integer userId, int orderId) {
         if (userId == null) {
@@ -307,9 +311,7 @@ public class OrderService {
         return toOrderResponse(order, items);
     }
 
-    /**
-     * 주문 단건 조회 (주문번호 기준)
-     */
+    // 주문 단건 조회 (주문번호 기준)
     @Transactional(readOnly = true)
     public OrderResponse getOrderByOrderNumber(Integer userId, String orderNumber) {
         if (userId == null) {

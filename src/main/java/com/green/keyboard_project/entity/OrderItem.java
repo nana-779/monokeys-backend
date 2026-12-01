@@ -36,6 +36,10 @@ public class OrderItem {
     @JoinColumn(name = "auto_build_id", nullable = true)
     private AutoBuild autoBuild;
 
+    // 조립대행 미신청은 NULL, 무료 조립대행은 0원으로 구분
+    @Column(name = "assembly_fee")
+    private Integer assemblyFee;
+
     @Column(name = "custom_design_data", columnDefinition = "TEXT")
     private String customDesignData;
 
