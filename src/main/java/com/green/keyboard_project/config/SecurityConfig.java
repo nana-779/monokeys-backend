@@ -19,6 +19,8 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -38,9 +40,15 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider jwtTokenProvider,
-                                                   AccessTokenBlacklistService blacklistService) throws Exception {
+                                                   AccessTokenBlacklistService blacklistService,
+                                                   @Value("${auth.cookie.secure:true}") boolean secureCookie) throws Exception {
         http
-                .csrf(AbstractHttpConfigurer::disable)            // 쿠키 SameSite=Lax로 CSRF 대응
+                // ETC-005 CSRF 토큰: XSRF-TOKEN 쿠키와 X-XSRF-TOKEN 헤더 값이 같아야 상태 변경 요청(POST·PUT·PATCH·DELETE) 통과
+                // 인증 쿠키의 SameSite=Lax와 함께 두 겹으로 막음
+                .csrf(csrf -> csrf
+                        .csrfTokenRepository(csrfTokenRepository(secureCookie))
+                        // 프론트가 쿠키의 토큰을 그대로 헤더에 담아 보내므로, 토큰을 변형하지 않는 기본 처리기 사용
+                        .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
                 .cors(Customizer.withDefaults())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .formLogin(AbstractHttpConfigurer::disable)
@@ -82,6 +90,16 @@ public class SecurityConfig {
                         .accessDeniedHandler((req, res, ex) -> writeError(res, 403, "접근 권한이 없습니다.")))
                 .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, blacklistService), UsernamePasswordAuthenticationFilter.class);
         return http.build();
+    }
+
+    // CSRF 토큰을 담는 쿠키 (XSRF-TOKEN)
+    // 프론트가 값을 읽어 헤더에 복사해야 하므로 HttpOnly를 붙이지 않음
+    // Secure는 인증 쿠키와 같은 설정(auth.cookie.secure)을 따름 (ETC-004)
+    private static CookieCsrfTokenRepository csrfTokenRepository(boolean secureCookie) {
+        CookieCsrfTokenRepository repository = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        repository.setCookiePath("/");
+        repository.setCookieCustomizer(cookie -> cookie.secure(secureCookie).sameSite("Lax"));
+        return repository;
     }
 
     // 프론트(3000)에서 쿠키를 포함한 요청 허용
