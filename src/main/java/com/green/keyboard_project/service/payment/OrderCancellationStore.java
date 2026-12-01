@@ -166,7 +166,7 @@ public class OrderCancellationStore {
         if (payment.getPaymentStatus() != PaymentStatusType.PAID || payment.getPaymentMethod() == null
                 || payment.getPaymentMethod() == PaymentMethodType.VIRTUAL_ACCOUNT || payment.getCancelledAt() != null
                 || payment.getPaidAmount() <= 0 || payment.getPaidAmount() != order.getFinalPayAmount()
-                || (order.getOrderStatus() != OrderStatusType.ORDERED && order.getOrderStatus() != OrderStatusType.CONFIRMED)) {
+                || order.getOrderStatus() != OrderStatusType.ORDERED) {
             throw conflict("INVALID_PAYMENT_STATE", "현재 주문 또는 결제 상태에서 요청할 수 없습니다.");
         }
         var history = refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId());
