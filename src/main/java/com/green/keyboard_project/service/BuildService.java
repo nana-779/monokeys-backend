@@ -108,7 +108,7 @@ public class BuildService {
                 .orElseThrow(() -> new ResourceNotFoundException("수동 빌드를 찾을 수 없습니다. (ID: " + buildId + ")"));
         verifyAccess(build.getUser(), userId, "본인의 빌드만 조회할 수 있습니다.");
 
-        List<ManualBuildItem> items = manualBuildItemRepository.findByManualBuild_ManualBuildIdOrderByManualItemIdAsc(buildId);
+        List<ManualBuildItem> items = manualBuildItemRepository.findWithProductByManualBuildIds(List.of(buildId));
         Map<Integer, ProductSpec> specMap = loadSpecMap(items.stream().map(i -> i.getProduct().getProductId()).toList());
         List<BuildResponse.BuildItemDto> itemDtos = items.stream()
                 .map(item -> toBuildItemDto(item.getProduct(), specMap.get(item.getProduct().getProductId()), item.getUnitPrice()))
@@ -248,7 +248,7 @@ public class BuildService {
                 .orElseThrow(() -> new ResourceNotFoundException("자동 빌드를 찾을 수 없습니다. (ID: " + buildId + ")"));
         verifyAccess(build.getUser(), userId, "본인의 빌드만 조회할 수 있습니다.");
 
-        List<AutoBuildItem> items = autoBuildItemRepository.findByAutoBuild_AutoBuildIdOrderByAutoItemIdAsc(buildId);
+        List<AutoBuildItem> items = autoBuildItemRepository.findWithProductByAutoBuildIds(List.of(buildId));
         Map<Integer, ProductSpec> specMap = loadSpecMap(items.stream().map(i -> i.getProduct().getProductId()).toList());
         List<BuildResponse.BuildItemDto> itemDtos = items.stream()
                 .map(item -> toBuildItemDto(item.getProduct(), specMap.get(item.getProduct().getProductId()), item.getUnitPrice()))
@@ -314,11 +314,14 @@ public class BuildService {
             throw new InvalidStateException("하우징, 기판, 스위치, 키캡은 각각 서로 다른 상품으로 선택해야 합니다.");
         }
 
-        Map<Integer, ProductSpec> specMap = loadSpecMap(List.of(housingId, pcbId, switchId, keycapId));
-        PartWithSpec housing = loadValidatedPart(housingId, "HOUSING", "하우징", specMap);
-        PartWithSpec pcb = loadValidatedPart(pcbId, "PCB", "기판", specMap);
-        PartWithSpec sw = loadValidatedPart(switchId, "SWITCH", "스위치", specMap);
-        PartWithSpec keycap = loadValidatedPart(keycapId, "KEYCAP", "키캡", specMap);
+        List<Integer> partIds = List.of(housingId, pcbId, switchId, keycapId);
+        Map<Integer, Product> productMap = productRepository.findWithCategoryByProductIdIn(partIds).stream()
+                .collect(Collectors.toMap(Product::getProductId, Function.identity()));
+        Map<Integer, ProductSpec> specMap = loadSpecMap(partIds);
+        PartWithSpec housing = loadValidatedPart(housingId, "HOUSING", "하우징", productMap, specMap);
+        PartWithSpec pcb = loadValidatedPart(pcbId, "PCB", "기판", productMap, specMap);
+        PartWithSpec sw = loadValidatedPart(switchId, "SWITCH", "스위치", productMap, specMap);
+        PartWithSpec keycap = loadValidatedPart(keycapId, "KEYCAP", "키캡", productMap, specMap);
 
         validateCompatibility(housing, pcb, sw);
 
@@ -336,10 +339,13 @@ public class BuildService {
             int productId,
             String expectedPartType,
             String partLabel,
+            Map<Integer, Product> productMap,
             Map<Integer, ProductSpec> specMap
     ) {
-        Product product = productRepository.findById(productId)
-                .orElseThrow(() -> new ResourceNotFoundException(partLabel + " 상품을 찾을 수 없습니다. (ID: " + productId + ")"));
+        Product product = productMap.get(productId);
+        if (product == null) {
+            throw new ResourceNotFoundException(partLabel + " 상품을 찾을 수 없습니다. (ID: " + productId + ")");
+        }
 
         if (product.isDeleted() || !product.isActive() || product.getStockQuantity() <= 0) {
             throw new InvalidStateException("현재 구매할 수 없는 " + partLabel + " 상품입니다: " + product.getName());
