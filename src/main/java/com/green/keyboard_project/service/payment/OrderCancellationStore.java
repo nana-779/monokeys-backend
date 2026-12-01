@@ -116,7 +116,7 @@ public class OrderCancellationStore {
         }
         var row = new Refund();
         row.setPayment(payment);
-        var options = refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()), request.type());
+        var options = refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()));
         List<Selection> choices = request.items();
 
         // 기존 전체 취소 요청은 아직 취소되지 않은 모든 품목을 선택
@@ -273,7 +273,7 @@ public class OrderCancellationStore {
     }
 
     // 완료된 반품 수량을 제외해 품목별로 다시 신청할 수 있는 수량을 구함
-    private List<ReturnItem> refundOptions(Order order, List<Refund> history, RequestType type) {
+    private List<ReturnItem> refundOptions(Order order, List<Refund> history) {
         Map<Integer, Integer> returned = new HashMap<>();
         for (Refund refund : history) {
             if (refund.getStatus() != RefundStatusType.COMPLETED) continue;
@@ -286,22 +286,17 @@ public class OrderCancellationStore {
             int remaining = item.getQuantity() - returned.getOrDefault(item.getOrderItemId(), 0);
             if (remaining > 0) {
                 options.add(new ReturnItem(item.getOrderItemId(), item.getProductNameSnapshot(), remaining,
-                        type == RequestType.CANCELLATION ? item.getOrderedPrice() : refundableUnitPrice(item), item.getAssemblyFee()));
+                        item.getOrderedPrice(), item.getAssemblyFee()));
             }
         }
         return options;
-    }
-
-    // 수령 후 반품 시 주문 당시 단가에서 조립대행비를 제외
-    private int refundableUnitPrice(OrderItem item) {
-        return Math.max(0, item.getOrderedPrice() - (item.getAssemblyFee() == null ? 0 : item.getAssemblyFee()));
     }
 
     private WorkflowView view(Order order, Refund row, RequestType available) {
         List<ReturnItem> options = List.of();
         if (available != null) {
             var payment = payments.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
-            options = refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()), available);
+            options = refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()));
         }
         if (options.isEmpty()) available = null;
         if (row == null) return new WorkflowView(null, order.getOrderNumber(), null, null, 0, null, null, null, null, available, options, List.of());
@@ -397,7 +392,7 @@ public class OrderCancellationStore {
         refund.setRefundedAt(canceledAt);
         refund.setStatus(RefundStatusType.COMPLETED);
         Order order = payment.getOrder();
-        // 조립 공임이 남을 수 있으므로 결제 잔액과 전체 품목 반품 여부를 따로 판단
+        // 결제 잔액과 전체 품목 반품 여부를 따로 판단
         boolean balanceExhausted = cancellation.amount() == remaining;
         if (balanceExhausted) {
             payment.setPaymentStatus(PaymentStatusType.CANCELLED);
@@ -405,7 +400,7 @@ public class OrderCancellationStore {
         }
         if (refund.getRequestType() == RequestType.RETURN) {
             boolean allItemsReturned = refund.getLines().isEmpty() ? balanceExhausted :
-                    refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(paymentId), RequestType.RETURN).isEmpty();
+                    refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(paymentId)).isEmpty();
             if (allItemsReturned) {
                 order.setOrderStatus(OrderStatusType.REFUNDED);
                 deliveries.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing)
