@@ -2,6 +2,7 @@ package com.green.keyboard_project.config;
 
 import com.green.keyboard_project.security.JwtAuthenticationFilter;
 import com.green.keyboard_project.security.JwtTokenProvider;
+import com.green.keyboard_project.service.AccessTokenBlacklistService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -36,7 +37,8 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider jwtTokenProvider) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider jwtTokenProvider,
+                                                   AccessTokenBlacklistService blacklistService) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)            // 쿠키 SameSite=Lax로 CSRF 대응
                 .cors(Customizer.withDefaults())
@@ -77,7 +79,7 @@ public class SecurityConfig {
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint((req, res, ex) -> writeError(res, 401, "로그인이 필요합니다."))
                         .accessDeniedHandler((req, res, ex) -> writeError(res, 403, "접근 권한이 없습니다.")))
-                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider), UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, blacklistService), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 

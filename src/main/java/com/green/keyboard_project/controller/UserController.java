@@ -81,12 +81,14 @@ public class UserController {
     @DeleteMapping("/api/users/me")
     public ResponseEntity<ApiResponse<Void>> withdraw(
             @AuthenticationPrincipal Integer userId,
+            @CookieValue(name = AuthCookieFactory.ACCESS_COOKIE, required = false) String accessToken,
             @Valid @RequestBody WithdrawalPasswordRequest request
     ) {
-        // 회원탈퇴 처리
+        // 회원탈퇴 처리 (지금 쓰던 Access Token 블랙리스트 등록까지 한 트랜잭션)
         users.withdraw(
                 userId(userId),
-                request.password()
+                request.password(),
+                accessToken
         );
 
         // 탈퇴 성공 시 Access / Refresh 쿠키 만료
@@ -120,12 +122,14 @@ public class UserController {
     @PatchMapping("/api/users/me/password")
     public ResponseEntity<ApiResponse<Void>> changePassword(
             @AuthenticationPrincipal Integer userId,
+            @CookieValue(name = AuthCookieFactory.ACCESS_COOKIE, required = false) String accessToken,
             @Valid @RequestBody PasswordChangeRequest request
     ) {
-        // 비밀번호 변경 처리
+        // 비밀번호 변경 처리 (지금 쓰던 Access Token 블랙리스트 등록까지 한 트랜잭션)
         users.changePassword(
                 userId(userId),
-                request
+                request,
+                accessToken
         );
 
         // 변경 성공 시 Access / Refresh 쿠키 만료 (새 비밀번호로 다시 로그인)
