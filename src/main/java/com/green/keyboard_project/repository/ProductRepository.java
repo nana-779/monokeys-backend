@@ -89,4 +89,8 @@ public interface ProductRepository extends JpaRepository<Product, Integer>, JpaS
 
     @EntityGraph(attributePaths = {"category", "category.parent"})
     List<Product> findByIsDeletedFalseOrderByProductIdAsc();
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Product p where p.productId in :productIds order by p.productId asc")
+    List<Product> findAllByProductIdInForUpdate(@Param("productIds") Collection<Integer> productIds);
 }

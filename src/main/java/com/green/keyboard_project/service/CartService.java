@@ -432,11 +432,13 @@ public class CartService {
             }
             quantities.merge(requirement.getProductId(), requirement.getQuantity(), Math::addExact);
         }
+        List<Product> lockedProducts = productRepository.findAllByProductIdInForUpdate(quantities.keySet());
+        if (lockedProducts.size() != quantities.size()) {
+            throw new InvalidStateException("주문 상품 정보를 확인할 수 없습니다.");
+        }
         Map<Product, Integer> stock = new LinkedHashMap<>();
-        for (var entry : quantities.entrySet()) {
-            Product product = productRepository.findByProductIdForUpdate(entry.getKey())
-                    .orElseThrow(() -> new InvalidStateException("주문 상품 정보를 확인할 수 없습니다."));
-            stock.put(product, entry.getValue());
+        for (Product product : lockedProducts) {
+            stock.put(product, quantities.get(product.getProductId()));
         }
         return stock;
     }
