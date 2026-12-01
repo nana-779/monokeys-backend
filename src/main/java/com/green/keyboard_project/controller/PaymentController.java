@@ -3,6 +3,7 @@ package com.green.keyboard_project.controller;
 import com.green.keyboard_project.dto.ApiResponse;
 import com.green.keyboard_project.dto.order.OrderResponse;
 import com.green.keyboard_project.dto.payment.PaymentCompleteRequest;
+import com.green.keyboard_project.exceptions.PaymentLockFailure;
 import com.green.keyboard_project.service.OrderService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/payments")
 @RequiredArgsConstructor
 public class PaymentController {
+    public record PaymentError(String code) {}
 
     private final OrderService orderService;
 
@@ -38,9 +40,24 @@ public class PaymentController {
         return ResponseEntity.ok(ApiResponse.ok(response));
     }
 
+    @PostMapping("/complete/recover")
+    public ResponseEntity<ApiResponse<OrderResponse>> recoverPayment(
+            @AuthenticationPrincipal Integer userId,
+            @Valid @RequestBody PaymentCompleteRequest request
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(orderService.recoverPayment(
+                userId, request.getOrderId(), request.getPaymentKey(), request.getAmount())));
+    }
+
+    @ExceptionHandler(PaymentLockFailure.BeforeApproval.class)
+    public ResponseEntity<ApiResponse<PaymentError>> retryableApproval(PaymentLockFailure.BeforeApproval failure) {
+        return ResponseEntity.status(409).body(ApiResponse.<PaymentError>builder()
+                .success(false).message(failure.getMessage()).data(new PaymentError("PAYMENT_APPROVAL_RETRYABLE")).build());
+    }
+
     /**
      * 2. 결제 실패/취소 통지 (POST /api/payments/fail)
-     * - 결제 실패 또는 사용자가 결제 취소 시 주문 상태를 CANCELLED로 변경하고 재고를 원복합니다.
+     * - 결제 기록이 없는 대기 주문만 처리합니다. 취소는 주문을 삭제하고 결제 실패는 주문 내역에 남깁니다.
      */
     @PostMapping("/fail")
     public ResponseEntity<ApiResponse<String>> failPayment(

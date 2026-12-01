@@ -97,6 +97,29 @@ class OrderCancellationServiceTests {
     }
 
     @Test
+    void reservationLockFailureReturnsConflictWithoutPostingCancellation() {
+        reserve(FULL);
+        when(store.reserve(TARGET, 7, FULL)).thenThrow(new org.springframework.dao.CannotAcquireLockException("fixture"));
+        assertThatThrownBy(() -> service.cancel("ORD-TEST", 7, FULL))
+                .isInstanceOfSatisfying(PaymentConfirmationException.class,
+                        error -> assertThat(error.code()).isEqualTo("REFUND_LOCK_BUSY"));
+        verify(gateway, never()).cancel(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void lockFailureAfterProviderSuccessLeavesCancellationPendingWithoutPostingAgain() {
+        reserve(FULL);
+        var transaction = cancellation(MARKED_REASON, 10_000);
+        when(gateway.cancel("synthetic-key", MARKED_REASON, null, null, IDEMPOTENCY))
+                .thenReturn(snapshot("CANCELED", 0, false, transaction));
+        doThrow(new org.springframework.dao.CannotAcquireLockException("fixture"))
+                .when(store).complete(21, 31, transaction);
+        assertThat(service.cancel("ORD-TEST", 7, FULL).status()).isEqualTo("PENDING_CONFIRMATION");
+        verify(gateway).cancel(any(), any(), any(), any(), any());
+        verify(store, never()).reject(anyInt(), anyInt());
+    }
+
+    @Test
     void timeoutTriggersLookupOnlyAndDoesNotReportSuccessWithoutExactMatch() {
         reserve(FULL);
         when(gateway.lookup("synthetic-key")).thenReturn(snapshot("DONE", 10_000, false))

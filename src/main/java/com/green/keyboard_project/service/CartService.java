@@ -16,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -414,42 +416,36 @@ public class CartService {
     }
 
     /**
-     * 결제 실패/취소 시 주문 항목(단품·커스텀 키캡·수동/자동 빌드)의 재고를 일괄 복구합니다.
+     * 일반 상품과 조립 부품이 공유하는 수량을 상품별로 합산한 뒤 오름차순으로 잠급니다.
+     * 주문끼리 상품을 서로 역순으로 기다리는 일을 줄이고, 각 잠금은 호출자의 커밋 또는 롤백까지 유지합니다.
      */
-    @Transactional
-    public void restoreStockForOrderItems(Collection<OrderItem> orderItems) {
-        if (orderItems == null || orderItems.isEmpty()) {
-            return;
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<Product, Integer> lockOrderStock(int orderId) {
+        var requirements = productRepository.findOrderStockRequirements(orderId);
+        if (requirements.isEmpty()) {
+            throw new InvalidStateException("결제할 주문 상품 정보가 없습니다.");
         }
-        Set<Integer> manualBuildIds = new HashSet<>();
-        Set<Integer> autoBuildIds = new HashSet<>();
-        for (OrderItem item : orderItems) {
-            if (item == null || item.getQuantity() <= 0) {
-                continue;
+        Map<Integer, Integer> quantities = new TreeMap<>();
+        for (var requirement : requirements) {
+            if (requirement.getProductId() == null || requirement.getQuantity() <= 0) {
+                throw new InvalidStateException("주문 상품 또는 조립 부품 정보를 확인할 수 없습니다.");
             }
-            if (item.getManualBuild() != null) manualBuildIds.add(item.getManualBuild().getManualBuildId());
-            if (item.getAutoBuild() != null) autoBuildIds.add(item.getAutoBuild().getAutoBuildId());
+            quantities.merge(requirement.getProductId(), requirement.getQuantity(), Math::addExact);
         }
+        Map<Product, Integer> stock = new LinkedHashMap<>();
+        for (var entry : quantities.entrySet()) {
+            Product product = productRepository.findByProductIdForUpdate(entry.getKey())
+                    .orElseThrow(() -> new InvalidStateException("주문 상품 정보를 확인할 수 없습니다."));
+            stock.put(product, entry.getValue());
+        }
+        return stock;
+    }
 
-        Map<Integer, List<BuildPartEntry>> manualPartsById = loadManualPartsByBuildIds(manualBuildIds);
-        Map<Integer, List<BuildPartEntry>> autoPartsById = loadAutoPartsByBuildIds(autoBuildIds);
-
-        for (OrderItem item : orderItems) {
-            if (item == null || item.getQuantity() <= 0) {
-                continue;
-            }
-            if (item.getProduct() != null) {
-                restoreProductsStock(List.of(item.getProduct()), item.getQuantity());
-            } else if (item.getManualBuild() != null) {
-                List<Product> parts = manualPartsById.getOrDefault(item.getManualBuild().getManualBuildId(), List.of())
-                        .stream().map(BuildPartEntry::product).toList();
-                restoreProductsStock(parts, item.getQuantity());
-            } else if (item.getAutoBuild() != null) {
-                List<Product> parts = autoPartsById.getOrDefault(item.getAutoBuild().getAutoBuildId(), List.of())
-                        .stream().map(BuildPartEntry::product).toList();
-                restoreProductsStock(parts, item.getQuantity());
-            }
-        }
+    // 차감과 같은 계산을 사용합니다. 배송 전 확정 취소인지와 중복 여부는 환불 트랜잭션에서 확인합니다.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void restoreStockForOrder(int orderId) {
+        lockOrderStock(orderId).forEach((product, quantity) ->
+                product.setStockQuantity(Math.addExact(product.getStockQuantity(), quantity)));
     }
 
     /**
@@ -511,15 +507,6 @@ public class CartService {
                 item.getQuantity(),
                 parts
         );
-    }
-
-    private void restoreProductsStock(Collection<Product> products, int quantity) {
-        Set<Integer> seenProductIds = new HashSet<>();
-        for (Product product : products) {
-            if (product != null && seenProductIds.add(product.getProductId())) {
-                product.setStockQuantity(product.getStockQuantity() + quantity);
-            }
-        }
     }
 
     private Map<Integer, List<BuildPartEntry>> loadManualPartsByBuildIds(Collection<Integer> buildIds) {

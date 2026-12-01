@@ -360,7 +360,8 @@ class OrderRefundHistoryIntegrationTests {
                 .containsEntry("POSTAL_CODE", "04524")
                 .containsEntry("ROAD_ADDRESS", "서울 세종대로")
                 .containsEntry("DETAIL_ADDRESS", "101호");
-        assertThat(products.findById(cartItem.getProduct().getProductId()).orElseThrow().getStockQuantity()).isEqualTo(4);
+        // 주문서 생성만으로는 재고가 바뀌지 않고 실제 승인 시점에 차감됩니다.
+        assertThat(products.findById(cartItem.getProduct().getProductId()).orElseThrow().getStockQuantity()).isEqualTo(5);
     }
 
     @Test

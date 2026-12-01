@@ -18,7 +18,11 @@ import com.green.keyboard_project.repository.orders.OrderRepository;
 import com.green.keyboard_project.repository.payment.PaymentRepository;
 import com.green.keyboard_project.security.AuthCookieFactory;
 import com.green.keyboard_project.security.JwtTokenProvider;
+import com.green.keyboard_project.exceptions.InvalidStateException;
+import com.green.keyboard_project.exceptions.PaymentConfirmationException;
+import com.green.keyboard_project.service.OrderService;
 import com.green.keyboard_project.service.email.ResendEmailService;
+import com.green.keyboard_project.service.payment.OrderCancellationStore;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,12 +33,21 @@ import org.springframework.security.web.FilterChainProxy;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -58,6 +71,9 @@ class OrderConfirmationIntegrationTests {
     @Autowired OrderDeliveryRepository deliveries;
     @Autowired PaymentRepository payments;
     @Autowired RefundRepository refunds;
+    @Autowired OrderService orderService;
+    @Autowired OrderCancellationStore cancellationStore;
+    @Autowired PlatformTransactionManager transactions;
     @MockitoBean ResendEmailService mail;
 
     private MockMvc mvc;
@@ -116,6 +132,78 @@ class OrderConfirmationIntegrationTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"type\":\"RETURN\",\"reason\":\"구매 확정 후 반품 시도\",\"returnReason\":\"CHANGE_OF_MIND\"}"))
                 .andExpect(status().isConflict());
+
+        mvc.perform(post("/api/payments/orders/{orderNumber}/refund/request", f.orderNumber())
+                        .cookie(ownerCookie)
+                        .header("Origin", "http://localhost:3000")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"CANCELLATION\",\"reason\":\"구매 확정 후 취소 시도\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.code").value("INVALID_PAYMENT_STATE"));
+    }
+
+    @Test
+    void waitingReturnRereadsOrderAfterPurchaseConfirmationCommits() throws Exception {
+        OrderFixture f = createPaidOrderFixture(OrderDelivery.DeliveryStatusType.DELIVERED, NOW);
+        assertSecondTransitionLoses(
+                () -> orderService.confirmMyOrder(f.owner().getUserId(), f.orderNumber()),
+                () -> requestReturn(f), PaymentConfirmationException.class);
+
+        assertThat(orders.findByOrderNumber(f.orderNumber()).orElseThrow().getOrderStatus())
+                .isEqualTo(Order.OrderStatusType.CONFIRMED);
+        assertThat(refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(f.payment().getPaymentId())).isEmpty();
+    }
+
+    @Test
+    void waitingPurchaseConfirmationSeesCommittedReturnRequest() throws Exception {
+        OrderFixture f = createPaidOrderFixture(OrderDelivery.DeliveryStatusType.DELIVERED, NOW);
+        assertSecondTransitionLoses(
+                () -> requestReturn(f),
+                () -> orderService.confirmMyOrder(f.owner().getUserId(), f.orderNumber()), InvalidStateException.class);
+
+        assertThat(orders.findByOrderNumber(f.orderNumber()).orElseThrow().getOrderStatus())
+                .isEqualTo(Order.OrderStatusType.ORDERED);
+        assertThat(refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(f.payment().getPaymentId()))
+                .extracting(Refund::getStatus).containsExactly(Refund.RefundStatusType.PENDING_APPROVAL);
+    }
+
+    private void requestReturn(OrderFixture f) {
+        cancellationStore.requestWorkflow(f.orderNumber(), f.owner().getUserId(),
+                new OrderCancellationStore.WorkflowRequest(
+                        Refund.RequestType.RETURN, "테스트 반품", Refund.ReturnReasonType.CHANGE_OF_MIND));
+    }
+
+    private void assertSecondTransitionLoses(Runnable first, Runnable second, Class<? extends Throwable> error)
+            throws Exception {
+        var transaction = new TransactionTemplate(transactions);
+        transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        var applied = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var winner = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                first.run();
+                applied.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("commit barrier timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+            }));
+            try {
+                assertThat(applied.await(5, TimeUnit.SECONDS)).isTrue();
+                var loser = pool.submit(second);
+                try {
+                    assertThrows(TimeoutException.class, () -> loser.get(150, TimeUnit.MILLISECONDS));
+                } finally {
+                    release.countDown();
+                }
+                winner.get(5, TimeUnit.SECONDS);
+                assertThatThrownBy(() -> loser.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(error);
+            } finally {
+                release.countDown();
+            }
+        }
     }
 
     @Test
@@ -124,6 +212,9 @@ class OrderConfirmationIntegrationTests {
         User otherUser = createUser();
 
         mvc.perform(post("/api/orders/me/{orderNumber}/confirm", unreceived.orderNumber()))
+                .andExpect(status().isUnauthorized());
+
+        mvc.perform(post("/api/payments/complete/recover"))
                 .andExpect(status().isUnauthorized());
 
         mvc.perform(post("/api/orders/me/{orderNumber}/confirm", unreceived.orderNumber()).cookie(authCookie(otherUser)))

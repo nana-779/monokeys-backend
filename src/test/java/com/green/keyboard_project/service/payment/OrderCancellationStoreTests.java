@@ -85,6 +85,7 @@ class OrderCancellationStoreTests {
         pending.setAmount(100);
         pending.setStatus(Refund.RefundStatusType.REQUESTED);
         when(em.find(Payment.class, 21, LockModeType.PESSIMISTIC_WRITE)).thenReturn(payment);
+        when(em.find(Order.class, 11, LockModeType.PESSIMISTIC_WRITE)).thenReturn(order);
         when(refunds.findById(7)).thenReturn(Optional.of(pending));
         when(refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(21)).thenReturn(List.of(pending));
         var confirmed = new TossCancellationGateway.Cancellation(
