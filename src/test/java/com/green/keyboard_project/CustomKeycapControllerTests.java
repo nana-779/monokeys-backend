@@ -79,7 +79,7 @@ class CustomKeycapControllerTests {
         }
 
         mvc = MockMvcBuilders.webAppContextSetup(context)
-                .addFilters(context.getBean(FilterChainProxy.class))
+                .addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(CsrfTestSupport.withCsrf())
                 .build();
 
         Category keycaps = categoryRepository.save(new Category("keycaps", null, "키캡", 4));

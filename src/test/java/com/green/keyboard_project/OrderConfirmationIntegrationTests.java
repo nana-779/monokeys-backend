@@ -82,7 +82,7 @@ class OrderConfirmationIntegrationTests {
     @BeforeEach
     void setUp() {
         mvc = MockMvcBuilders.webAppContextSetup(context)
-                .addFilters(context.getBean(FilterChainProxy.class))
+                .addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(CsrfTestSupport.withCsrf())
                 .build();
         category = categories.findAll().stream().findFirst().orElseGet(() -> {
             Category c = new Category();

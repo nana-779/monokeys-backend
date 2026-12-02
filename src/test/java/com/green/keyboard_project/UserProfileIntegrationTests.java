@@ -47,7 +47,7 @@ class UserProfileIntegrationTests {
 
     @BeforeEach void setup() {
         secured = MockMvcBuilders.webAppContextSetup(context)
-                .addFilters(context.getBean(FilterChainProxy.class)).build();
+                .addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(CsrfTestSupport.withCsrf()).build();
         controller = MockMvcBuilders.webAppContextSetup(context).build();
     }
     @AfterEach void clearSecurity() { SecurityContextHolder.clearContext(); }
