@@ -6,6 +6,7 @@ import com.green.keyboard_project.dto.cart.CartOrderLine;
 import com.green.keyboard_project.entity.CartItem;
 import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.entity.ManualBuild;
+import com.green.keyboard_project.entity.Order;
 import com.green.keyboard_project.entity.OrderItem;
 import com.green.keyboard_project.entity.Product;
 import com.green.keyboard_project.entity.ProductSpec;
@@ -21,6 +22,7 @@ import com.green.keyboard_project.repository.UserRepository;
 import com.green.keyboard_project.service.CartService;
 import com.green.keyboard_project.service.email.ResendEmailService;
 import jakarta.servlet.http.Cookie;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +63,7 @@ class BuildControllerIntegrationTests {
     @Autowired AutoBuildRepository autoBuildRepository;
     @Autowired CartItemRepository cartItemRepository;
     @Autowired CartService cartService;
+    @Autowired EntityManager entityManager;
     @Autowired UserRepository userRepository;
     @MockitoBean ResendEmailService mail;
 
@@ -81,7 +84,7 @@ class BuildControllerIntegrationTests {
     void setup() {
         given(mail.isConfigured()).willReturn(true);
         mvc = MockMvcBuilders.webAppContextSetup(context)
-                .addFilters(context.getBean(FilterChainProxy.class))
+                .addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(CsrfTestSupport.withCsrf())
                 .build();
 
         Category catHousing = saveCategory("housing", null, "하우징", 1);
@@ -607,18 +610,31 @@ class BuildControllerIntegrationTests {
         assertThat(housing87.getStockQuantity()).isEqualTo(8);
         assertThat(customKeycap.getStockQuantity()).isEqualTo(996);
 
-        // 주문 항목 엔티티 형태로 전달 시 빌드 부품 + 단품 재고 복구 확인
-        List<OrderItem> simulatedOrderItems = lines.stream().map(line -> {
+        // 저장된 주문 구성을 기준으로 빌드 부품과 단품 재고를 복구합니다.
+        Order order = new Order();
+        order.setUser(user);
+        order.setOrderNumber("ORD-STOCK-RESTORE");
+        order.setOrdererName(user.getName());
+        order.setOrdererEmail(user.getEmail());
+        order.setOrdererPhone("01000000000");
+        order.setPostalCode("00000");
+        order.setRoadAddress("테스트 주소");
+        order.setDetailAddress("테스트 상세");
+        order.setOrderStatus(Order.OrderStatusType.ORDERED);
+        order.setCreatedAt(LocalDateTime.now());
+        entityManager.persist(order);
+        for (CartOrderLine line : lines) {
             OrderItem oi = new OrderItem();
+            oi.setOrder(order);
             oi.setProduct(line.product());
             oi.setManualBuild(line.manualBuild());
             oi.setAutoBuild(line.autoBuild());
             oi.setProductNameSnapshot(line.itemNameSnapshot());
             oi.setOrderedPrice(line.unitPrice());
             oi.setQuantity(line.quantity());
-            return oi;
-        }).toList();
-        cartService.restoreStockForOrderItems(simulatedOrderItems);
+            entityManager.persist(oi);
+        }
+        cartService.restoreStockForOrder(order.getOrderId());
         assertThat(switchLinear5Pin.getStockQuantity()).isEqualTo(10);
         assertThat(housing87.getStockQuantity()).isEqualTo(10);
         assertThat(customKeycap.getStockQuantity()).isEqualTo(999);

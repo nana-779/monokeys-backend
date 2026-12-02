@@ -31,4 +31,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Integer> {
     boolean existsByManualBuild_ManualBuildId(int manualBuildId);
 
     boolean existsByAutoBuild_AutoBuildId(int autoBuildId);
+
+    void deleteByOrder(Order order);
+
 }

@@ -28,7 +28,8 @@ public class AdminOrderService {
                        d.delivery_status, d.tracking_company, d.tracking_number, o.orderer_name,
                        o.orderer_phone, o.postal_code, o.road_address, o.detail_address,
                        o.delivery_memo, i.order_item_id, i.product_name_snapshot,
-                       CASE WHEN d.delivery_status IN ('PREPARING','SHIPPING','DELIVERED')
+                       CASE WHEN d.delivery_status = 'CANCELLED' OR o.order_status = 'CANCELLED' THEN 0
+                            WHEN d.delivery_status IN ('PREPARING','SHIPPING','DELIVERED')
                             THEN i.quantity - COALESCE(cancelled.quantity, 0) ELSE i.quantity END AS quantity,
                        part.product_id AS part_id, part.name AS part_name
                 FROM orders o LEFT JOIN payment p ON p.order_id = o.order_id

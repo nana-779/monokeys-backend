@@ -18,6 +18,7 @@ import com.green.keyboard_project.entity.Refund.RefundStatusType;
 import com.green.keyboard_project.entity.Refund.RequestType;
 import com.green.keyboard_project.entity.Refund.ReturnReasonType;
 import com.green.keyboard_project.exceptions.PaymentConfirmationException;
+import com.green.keyboard_project.exceptions.PaymentLockFailure;
 import com.green.keyboard_project.repository.RefundRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
 import com.green.keyboard_project.repository.orders.OrderItemRepository;
@@ -103,11 +104,21 @@ public class OrderCancellationStore {
                 .map(row -> view(row.getPayment().getOrder(), row, null)).toList();
     }
 
+    /**
+     * 본인 주문의 요청만 기록합니다. 관리자 승인 전에는 PG와 재고를 변경하지 않습니다.
+     * 구매 확정과 같은 결제 행을 먼저 잠그고, 기다리는 동안 바뀐 주문 상태를 다시 읽습니다.
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public WorkflowView requestWorkflow(String orderNumber, Integer memberId, WorkflowRequest request) {
         Order order = ownedOrder(orderNumber, memberId);
-        Payment payment = lock(payments.findByOrder_OrderId(order.getOrderId())
-                .orElseThrow(OrderCancellationStore::missing).getPaymentId());
+        Payment payment;
+        try {
+            payment = payments.findLockedByOrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
+            entityManager.refresh(order, LockModeType.PESSIMISTIC_WRITE);
+        } catch (RuntimeException failure) {
+            if (!PaymentLockFailure.matches(failure)) throw failure;
+            throw conflict("PAYMENT_LOCK_BUSY", PaymentLockFailure.RETRY_MESSAGE);
+        }
         Target target = workflowTarget(order, payment, request.type(), null);
         String reason = checkedReason(request.reason(), 140);
         if (request.type() == RequestType.RETURN) validateReturnDates(order, request);
@@ -186,6 +197,7 @@ public class OrderCancellationStore {
                 id, row.getAmount(), row.getReason());
     }
 
+    // 관리자 처리 상태와 결제를 다시 검사하고, PG 호출 전에 REQUESTED를 먼저 커밋합니다.
     @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
     public int reserveWorkflow(Pending expected, boolean returned) {
         Refund row = lockedRefund(expected.target().paymentId(), expected.refundId());
@@ -205,7 +217,7 @@ public class OrderCancellationStore {
         if (payment.getPaymentStatus() != PaymentStatusType.PAID || payment.getPaymentMethod() == null
                 || payment.getPaymentMethod() == PaymentMethodType.VIRTUAL_ACCOUNT || payment.getCancelledAt() != null
                 || payment.getPaidAmount() <= 0 || payment.getPaidAmount() != order.getFinalPayAmount()
-                || (order.getOrderStatus() != OrderStatusType.ORDERED && order.getOrderStatus() != OrderStatusType.CONFIRMED)) {
+                || order.getOrderStatus() != OrderStatusType.ORDERED) {
             throw conflict("INVALID_PAYMENT_STATE", "현재 주문 또는 결제 상태에서 요청할 수 없습니다.");
         }
         var history = refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId());
@@ -369,6 +381,7 @@ public class OrderCancellationStore {
     }
 
     // 확인된 전액 취소는 주문·결제·환불 상태를 같은 트랜잭션에서 저장합니다.
+    // 결제 → 주문 → 상품 번호순으로 잠급니다. 저장에 실패하면 재고 복구도 함께 롤백됩니다.
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void complete(int paymentId, int refundId, TossCancellationGateway.Cancellation cancellation) {
         Refund refund = lockedRefund(paymentId, refundId);
@@ -386,7 +399,8 @@ public class OrderCancellationStore {
         Payment payment = refund.getPayment();
         int remaining = remainingBalance(payment.getPaidAmount(),
                 refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(paymentId));
-        if (payment.getPaymentStatus() != PaymentStatusType.PAID
+        if (payment.getPaymentStatus() != PaymentStatusType.PAID || payment.getPaymentMethod() == null
+                || payment.getPaymentMethod() == PaymentMethodType.VIRTUAL_ACCOUNT
                 || cancellation.amount() <= 0 || cancellation.amount() > remaining) {
             throw conflict("REFUND_STATE_CHANGED", "결제 상태 또는 남은 금액을 다시 확인해 주세요.");
         }
@@ -394,7 +408,8 @@ public class OrderCancellationStore {
         refund.setPgCancelTid(cancellation.transactionKey());
         refund.setRefundedAt(canceledAt);
         refund.setStatus(RefundStatusType.COMPLETED);
-        Order order = payment.getOrder();
+        Order order = entityManager.find(Order.class, payment.getOrder().getOrderId(), LockModeType.PESSIMISTIC_WRITE);
+        if (order == null) throw missing();
         // 결제 잔액과 전체 품목 반품 여부를 따로 판단
         boolean balanceExhausted = cancellation.amount() == remaining;
         if (balanceExhausted) {
@@ -413,17 +428,19 @@ public class OrderCancellationStore {
             }
         } else if (refund.getRequestType() == RequestType.CANCELLATION) {
             var delivery = deliveries.findByOrder_OrderId(order.getOrderId()).orElseThrow(OrderCancellationStore::missing);
-            if (!beforeShipment(delivery)) throw conflict("DELIVERY_REVIEW_REQUIRED", "발송 상태를 확인해야 재고를 복구할 수 있습니다.");
-            var orderedItems = items.findByOrder(order);
+            if (!beforeShipment(delivery) || order.getOrderStatus() != OrderStatusType.ORDERED
+                    || payment.getPaidAmount() != order.getFinalPayAmount()) {
+                throw conflict("DELIVERY_REVIEW_REQUIRED", "발송 상태를 확인해야 재고를 복구할 수 있습니다.");
+            }
             if (refund.getLines().isEmpty()) {
                 // 품목 기록을 남기기 전 접수된 전액 취소 요청
-                if (!balanceExhausted) throw conflict("REFUND_STATE_CHANGED", "취소할 품목을 확인해야 합니다.");
-                cartService.restoreStockForOrderItems(orderedItems);
+                if (!balanceExhausted || remaining != payment.getPaidAmount()) throw conflict("REFUND_STATE_CHANGED", "취소할 품목을 확인해야 합니다.");
+                cartService.restoreStockForOrder(order.getOrderId());
             } else {
                 // 이번 취소에 포함된 품목만 재고를 복구합니다. 함께 산 다른 품목의 복구 수량은 0입니다.
                 Map<Integer, Integer> quantities = new HashMap<>();
                 refund.getLines().forEach((id, line) -> quantities.put(id, line.getQuantity()));
-                cartService.restoreStockForOrderItems(orderedItems, item -> quantities.getOrDefault(item.getOrderItemId(), 0));
+                cartService.restoreStockForOrder(order.getOrderId(), quantities);
             }
             if (balanceExhausted) {
                 order.setOrderStatus(OrderStatusType.CANCELLED);
@@ -456,7 +473,13 @@ public class OrderCancellationStore {
     }
 
     private Payment lock(int paymentId) {
-        Payment payment = entityManager.find(Payment.class, paymentId, LockModeType.PESSIMISTIC_WRITE);
+        Payment payment;
+        try {
+            payment = entityManager.find(Payment.class, paymentId, LockModeType.PESSIMISTIC_WRITE);
+        } catch (RuntimeException failure) {
+            if (!PaymentLockFailure.matches(failure)) throw failure;
+            throw conflict("PAYMENT_LOCK_BUSY", PaymentLockFailure.RETRY_MESSAGE);
+        }
         if (payment == null) throw missing();
         return payment;
     }
@@ -471,7 +494,7 @@ public class OrderCancellationStore {
     private Target target(Order order, Payment payment) {
         String key = paymentKey(order, payment);
         if (payment.getPaymentMethod() == PaymentMethodType.VIRTUAL_ACCOUNT) {
-            // 현재 승인 코드는 입금 대기도 PAID로 저장하므로 회원 API에서는 두 상태를 구분할 수 없습니다.
+            // 가상계좌 입금과 환불은 별도 상태 확인이 필요하므로 이 경로에서 처리하지 않습니다.
             throw conflict("VIRTUAL_ACCOUNT_REVIEW_REQUIRED", "가상계좌 입금 상태 확인이 필요합니다.");
         }
         if (payment.getPaymentStatus() != PaymentStatusType.PAID || order.getOrderStatus() != OrderStatusType.ORDERED

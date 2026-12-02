@@ -2,6 +2,7 @@ package com.green.keyboard_project.dto.payment;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -20,6 +21,7 @@ import lombok.Setter;
 public class PaymentCompleteRequest {
 
     @NotBlank(message = "결제 승인 키(paymentKey)는 필수입니다.")
+    @Size(max = 200, message = "결제 승인 키(paymentKey)는 200자 이하여야 합니다.")
     private String paymentKey;
 
     @NotBlank(message = "주문 번호(orderId)는 필수입니다.")
