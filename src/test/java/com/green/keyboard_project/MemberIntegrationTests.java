@@ -64,7 +64,7 @@ class MemberIntegrationTests {
     @BeforeEach void setup() {
         email = "t-" + UUID.randomUUID().toString().substring(0, 12) + "@example.com";
         secured = MockMvcBuilders.webAppContextSetup(context)
-                .addFilters(context.getBean(FilterChainProxy.class)).build();
+                .addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(CsrfTestSupport.withCsrf()).build();
         given(mail.isConfigured()).willReturn(true);
     }
     @AfterEach void clearSecurity() { SecurityContextHolder.clearContext(); }
