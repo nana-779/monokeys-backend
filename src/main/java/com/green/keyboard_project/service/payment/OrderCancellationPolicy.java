@@ -23,7 +23,7 @@ final class OrderCancellationPolicy {
             throw new PaymentConfirmationException(409, "PROVIDER_PAYMENT_NOT_CANCELABLE",
                     "Toss 결제 상태에서 취소할 수 없습니다.");
         }
-        if (snapshot.virtualAccount() != (request.refundReceiveAccount() != null)) {
+        if (snapshot.virtualAccount() == (request.refundReceiveAccount() == null)) {
             throw invalid(snapshot.virtualAccount() ? "입금된 가상계좌에는 환불계좌가 필요합니다."
                     : "가상계좌 결제에서만 환불계좌를 사용할 수 있습니다.");
         }
