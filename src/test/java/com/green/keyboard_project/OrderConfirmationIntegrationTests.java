@@ -170,7 +170,9 @@ class OrderConfirmationIntegrationTests {
     private void requestReturn(OrderFixture f) {
         cancellationStore.requestWorkflow(f.orderNumber(), f.owner().getUserId(),
                 new OrderCancellationStore.WorkflowRequest(
-                        Refund.RequestType.RETURN, "테스트 반품", Refund.ReturnReasonType.CHANGE_OF_MIND));
+                        Refund.RequestType.RETURN, "테스트 반품", Refund.ReturnReasonType.CHANGE_OF_MIND,
+                        orderItems.findByOrder(f.payment().getOrder()).stream()
+                                .map(item -> new OrderCancellationStore.Selection(item.getOrderItemId(), item.getQuantity())).toList()));
     }
 
     private void assertSecondTransitionLoses(Runnable first, Runnable second, Class<? extends Throwable> error)
@@ -235,12 +237,11 @@ class OrderConfirmationIntegrationTests {
     }
 
     @Test
-    void confirmBlocksActiveOrCompletedRefunds() throws Exception {
+    void confirmBlocksActiveRefunds() throws Exception {
         for (Refund.RefundStatusType blockingStatus : new Refund.RefundStatusType[] {
                 Refund.RefundStatusType.PENDING_APPROVAL,
                 Refund.RefundStatusType.REQUESTED,
-                Refund.RefundStatusType.AWAITING_RETURN,
-                Refund.RefundStatusType.COMPLETED
+                Refund.RefundStatusType.AWAITING_RETURN
         }) {
             OrderFixture f = createPaidOrderFixture(OrderDelivery.DeliveryStatusType.DELIVERED, NOW);
             saveRefund(f.payment(), blockingStatus);

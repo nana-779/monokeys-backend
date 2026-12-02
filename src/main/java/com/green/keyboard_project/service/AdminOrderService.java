@@ -21,16 +21,24 @@ public class AdminOrderService {
     private final JdbcTemplate jdbc;
 
     // 관리자 주문 조회
+    // 배송 목록에는 주문 수량에서 승인·완료된 배송 전 취소 수량을 뺀 수량을 표시합니다.
     public List<AdminOrder> getAdminOrders() {
         return jdbc.query("""
                 SELECT o.order_id, o.order_number, p.paid_at, p.paid_amount, o.order_status, p.payment_status,
                        d.delivery_status, d.tracking_company, d.tracking_number, o.orderer_name,
                        o.orderer_phone, o.postal_code, o.road_address, o.detail_address,
-                       o.delivery_memo, i.order_item_id, i.product_name_snapshot, i.quantity,
+                       o.delivery_memo, i.order_item_id, i.product_name_snapshot,
+                       CASE WHEN d.delivery_status IN ('CANCELLED','RETURNED') OR o.order_status = 'CANCELLED' THEN 0
+                            WHEN d.delivery_status IN ('PREPARING','SHIPPING','DELIVERED')
+                            THEN i.quantity - COALESCE(cancelled.quantity, 0) ELSE i.quantity END AS quantity,
                        part.product_id AS part_id, part.name AS part_name
                 FROM orders o LEFT JOIN payment p ON p.order_id = o.order_id
                 LEFT JOIN order_delivery d ON d.order_id = o.order_id
                 LEFT JOIN order_item i ON i.order_id = o.order_id
+                LEFT JOIN (SELECT ri.order_item_id, SUM(ri.quantity) AS quantity
+                           FROM refund_item ri JOIN refund r ON r.refund_id = ri.refund_id
+                           WHERE r.status = 'COMPLETED' AND r.request_type = 'CANCELLATION'
+                           GROUP BY ri.order_item_id) cancelled ON cancelled.order_item_id = i.order_item_id
                 LEFT JOIN manual_build_item m ON m.manual_build_id = i.manual_build_id
                 LEFT JOIN auto_build_item a ON a.auto_build_id = i.auto_build_id
                 LEFT JOIN product part ON part.product_id = COALESCE(m.product_id, a.product_id)
@@ -52,7 +60,7 @@ public class AdminOrderService {
                     orders.add(order);
                 }
                 String productName = rs.getString("product_name_snapshot");
-                if (productName == null) continue;
+                if (productName == null || rs.getInt("quantity") <= 0) continue;
                 int itemId = rs.getInt("order_item_id");
                 if (previousItemId == null || previousItemId != itemId) {
                     parts = new ArrayList<>();

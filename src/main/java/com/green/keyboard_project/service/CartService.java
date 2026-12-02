@@ -421,16 +421,31 @@ public class CartService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<Product, Integer> lockOrderStock(int orderId) {
+        return lockOrderStock(orderId, null);
+    }
+
+    private Map<Product, Integer> lockOrderStock(int orderId, Map<Integer, Integer> selected) {
         var requirements = productRepository.findOrderStockRequirements(orderId);
         if (requirements.isEmpty()) {
             throw new InvalidStateException("결제할 주문 상품 정보가 없습니다.");
         }
         Map<Integer, Integer> quantities = new TreeMap<>();
+        Set<Integer> matched = new HashSet<>();
         for (var requirement : requirements) {
-            if (requirement.getProductId() == null || requirement.getQuantity() <= 0) {
+            int itemId = requirement.getOrderItemId();
+            if (selected != null && !selected.containsKey(itemId)) continue;
+            int quantity = selected == null ? requirement.getQuantity() : selected.get(itemId);
+            if (quantity <= 0 || quantity > requirement.getQuantity()) {
+                throw new InvalidStateException("복구할 주문 품목 수량을 확인해 주세요.");
+            }
+            matched.add(itemId);
+            if (requirement.getProductId() == null) {
                 throw new InvalidStateException("주문 상품 또는 조립 부품 정보를 확인할 수 없습니다.");
             }
-            quantities.merge(requirement.getProductId(), requirement.getQuantity(), Math::addExact);
+            quantities.merge(requirement.getProductId(), quantity, Math::addExact);
+        }
+        if (selected != null && !matched.equals(selected.keySet())) {
+            throw new InvalidStateException("복구할 주문 품목을 확인해 주세요.");
         }
         Map<Product, Integer> stock = new LinkedHashMap<>();
         for (var entry : quantities.entrySet()) {
@@ -444,7 +459,13 @@ public class CartService {
     // 차감과 같은 계산을 사용합니다. 배송 전 확정 취소인지와 중복 여부는 환불 트랜잭션에서 확인합니다.
     @Transactional(propagation = Propagation.MANDATORY)
     public void restoreStockForOrder(int orderId) {
-        lockOrderStock(orderId).forEach((product, quantity) ->
+        restoreStockForOrder(orderId, null);
+    }
+
+    // 선택한 완제품 수량을 구성 부품별로 합산한 뒤 결제와 같은 순서로 잠급니다.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void restoreStockForOrder(int orderId, Map<Integer, Integer> selected) {
+        lockOrderStock(orderId, selected).forEach((product, quantity) ->
                 product.setStockQuantity(Math.addExact(product.getStockQuantity(), quantity)));
     }
 

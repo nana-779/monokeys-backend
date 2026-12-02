@@ -72,6 +72,7 @@ class OrderRefundHistoryIntegrationTests {
     @Autowired PaymentRepository payments;
     @Autowired RefundRepository refunds;
     @Autowired OrderCancellationStore store;
+    @Autowired com.green.keyboard_project.service.AdminOrderService adminOrders;
     @MockitoBean TossCancellationGateway gateway;
 
     private MockMvc mockMvc;
@@ -136,13 +137,89 @@ class OrderRefundHistoryIntegrationTests {
     }
 
     @Test
+    void partialCancellationRestoresOnlySelectedUnitsAndLeavesTheRestForShipping() {
+        Fixture fixture = payment();
+        var order = fixture.payment().getOrder();
+        var product = workflowItem(fixture, OrderDelivery.DeliveryStatusType.PREPARING);
+        var item = items.findByOrder(order).getFirst();
+        item.setQuantity(4);
+        item.setOrderedPrice(250);
+        items.saveAndFlush(item);
+        int memberId = fixture.owner().getUserId();
+        for (int count : List.of(1, 3)) {
+            var request = new OrderCancellationStore.WorkflowRequest(Refund.RequestType.CANCELLATION,
+                    "선택한 수량 취소", null, List.of(new OrderCancellationStore.Selection(item.getOrderItemId(), count)));
+            var queued = store.requestWorkflow(fixture.orderNumber(), memberId, request);
+            assertThat(queued.amount()).isEqualTo(count * 250);
+            store.reserveWorkflow(store.inspectWorkflow(queued.id(), false), false);
+            var confirmed = new TossCancellationGateway.Cancellation("cancel-" + queued.id(), request.reason(),
+                    queued.amount(), CANCELED_AT, "DONE");
+            store.complete(fixture.payment().getPaymentId(), queued.id(), confirmed);
+            store.complete(fixture.payment().getPaymentId(), queued.id(), confirmed);
+            var listed = adminOrders.getAdminOrders().stream().filter(row -> row.id() == order.getOrderId()).findFirst().orElseThrow();
+            if (count == 1) {
+                assertThat(listed.items()).singleElement().satisfies(line -> assertThat(line.quantity()).isEqualTo(3));
+                assertThat(listed.deliveryStatus()).isEqualTo("PREPARING");
+            } else {
+                assertThat(listed.items()).isEmpty();
+                assertThat(listed.deliveryStatus()).isEqualTo("CANCELLED");
+            }
+            assertThat(products.findById(product.getProductId()).orElseThrow().getStockQuantity())
+                    .isEqualTo(product.getStockQuantity() + (count == 1 ? 1 : 4));
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void remainingItemsCanBeConfirmedOrReturnedAfterPartialCancellation(boolean returnRemaining) throws Exception {
+        Fixture fixture = payment();
+        var order = fixture.payment().getOrder();
+        workflowItem(fixture, OrderDelivery.DeliveryStatusType.PREPARING);
+        var item = items.findByOrder(order).getFirst();
+        item.setQuantity(4);
+        item.setOrderedPrice(250);
+        items.saveAndFlush(item);
+        int memberId = fixture.owner().getUserId();
+
+        for (var type : List.of(Refund.RequestType.CANCELLATION, Refund.RequestType.RETURN)) {
+            boolean returning = type == Refund.RequestType.RETURN;
+            if (returning && !returnRemaining) break;
+            var request = new OrderCancellationStore.WorkflowRequest(type, "선택 상품 환불",
+                    returning ? Refund.ReturnReasonType.DEFECT : null,
+                    List.of(new OrderCancellationStore.Selection(item.getOrderItemId(), returning ? 3 : 1)));
+            var queued = store.requestWorkflow(fixture.orderNumber(), memberId, request);
+            store.reserveWorkflow(store.inspectWorkflow(queued.id(), returning), returning);
+            store.complete(fixture.payment().getPaymentId(), queued.id(), new TossCancellationGateway.Cancellation(
+                    "confirmed-" + queued.id(), request.reason(), queued.amount(), CANCELED_AT, "DONE"));
+            if (!returning) {
+                jdbc.update("UPDATE order_delivery SET delivery_status='SHIPPING' WHERE order_id=?", order.getOrderId());
+                mockMvc.perform(post("/api/orders/me/{number}/receipt", fixture.orderNumber()).cookie(cookie(fixture.owner())))
+                        .andExpect(status().isOk());
+            }
+        }
+        var confirm = post("/api/orders/me/{number}/confirm", fixture.orderNumber()).cookie(cookie(fixture.owner()));
+        if (returnRemaining) {
+            mockMvc.perform(confirm).andExpect(status().isBadRequest());
+            var listed = adminOrders.getAdminOrders().stream().filter(row -> row.id() == order.getOrderId()).findFirst().orElseThrow();
+            assertThat(listed.deliveryStatus()).isEqualTo("RETURNED");
+            assertThat(listed.items()).isEmpty();
+        } else {
+            mockMvc.perform(confirm).andExpect(status().isOk());
+            assertThat(orders.findByOrderNumber(fixture.orderNumber()).orElseThrow().getOrderStatus())
+                    .isEqualTo(Order.OrderStatusType.CONFIRMED);
+        }
+    }
+
+    @Test
     void returnRequiresManualReceiptAndCollectionWithoutRestocking() throws Exception {
         Fixture fixture = payment();
         var product = workflowItem(fixture, OrderDelivery.DeliveryStatusType.DELIVERED);
         var today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
         int memberId = fixture.owner().getUserId();
+        var item = items.findByOrder(fixture.payment().getOrder()).getFirst();
+        var selection = List.of(new OrderCancellationStore.Selection(item.getOrderItemId(), 1));
         var request = new OrderCancellationStore.WorkflowRequest(Refund.RequestType.RETURN, "오배송",
-                Refund.ReturnReasonType.WRONG_ITEM);
+                Refund.ReturnReasonType.WRONG_ITEM, selection);
         assertThatThrownBy(() -> store.requestWorkflow(fixture.orderNumber(), memberId, request))
                 .isInstanceOf(PaymentConfirmationException.class);
         mockMvc.perform(post("/api/orders/me/{orderNumber}/receipt", fixture.orderNumber())
@@ -150,7 +227,7 @@ class OrderRefundHistoryIntegrationTests {
                 .andExpect(status().isOk());
         for (Refund.ReturnReasonType reason : Refund.ReturnReasonType.values()) {
             int days = reason == Refund.ReturnReasonType.CHANGE_OF_MIND ? 7 : 30;
-            var boundary = new OrderCancellationStore.WorkflowRequest(Refund.RequestType.RETURN, "기한 검증", reason);
+            var boundary = new OrderCancellationStore.WorkflowRequest(Refund.RequestType.RETURN, "기한 검증", reason, selection);
             for (int age : new int[]{days + 1, days}) {
                 jdbc.update("UPDATE order_delivery SET receipt_confirmed_at=? WHERE order_id=?",
                         today.minusDays(age).atStartOfDay(), fixture.payment().getOrder().getOrderId());
@@ -160,6 +237,13 @@ class OrderRefundHistoryIntegrationTests {
                         store.requestWorkflow(fixture.orderNumber(), memberId, boundary).id());
             }
         }
+        item.setAssemblyFee(200);
+        items.saveAndFlush(item);
+        var defective = new OrderCancellationStore.WorkflowRequest(Refund.RequestType.RETURN, "상품 불량",
+                Refund.ReturnReasonType.DEFECT, selection);
+        var defectRequest = store.requestWorkflow(fixture.orderNumber(), memberId, defective);
+        assertThat(defectRequest.amount()).isEqualTo(item.getOrderedPrice());
+        store.withdrawWorkflow(fixture.orderNumber(), memberId, defectRequest.id());
         var queued = store.requestWorkflow(fixture.orderNumber(), memberId, request);
         var admin = admin();
         assertThat(store.inspectWorkflow(queued.id(), true).refundId()).isEqualTo(queued.id());
@@ -186,6 +270,54 @@ class OrderRefundHistoryIntegrationTests {
                 new TossCancellationGateway.Snapshot(key, fixture.orderNumber(), "KRW", "CANCELED",
                         1000, 0, true, false, List.of(confirmed)));
         return confirmed;
+    }
+
+    @Test
+    void separateReturnsReserveOnlyTheirItemsAndSettleIndependently() {
+        Fixture fixture = payment();
+        var order = fixture.payment().getOrder();
+        var orderNumber = fixture.orderNumber();
+        int member = fixture.owner().getUserId();
+        workflowItem(fixture, OrderDelivery.DeliveryStatusType.DELIVERED);
+        jdbc.update("UPDATE order_delivery SET receipt_confirmed_at=CURRENT_TIMESTAMP WHERE order_id=?", order.getOrderId());
+        var keyboard = items.findByOrder(order).getFirst();
+        keyboard.setAssemblyFee(100);
+        keyboard.setOrderedPrice(700);
+        items.saveAndFlush(keyboard);
+        var other = new OrderItem();
+        other.setOrder(order);
+        other.setProduct(cartProduct(fixture.owner()).getProduct());
+        other.setProductNameSnapshot("일반 상품");
+        other.setQuantity(1);
+        other.setOrderedPrice(300);
+        items.saveAndFlush(other);
+
+        var defect = new OrderCancellationStore.WorkflowRequest(Refund.RequestType.RETURN, "키보드 불량",
+                Refund.ReturnReasonType.DEFECT, List.of(new OrderCancellationStore.Selection(keyboard.getOrderItemId(), 1)));
+        var changeOfMind = new OrderCancellationStore.WorkflowRequest(Refund.RequestType.RETURN, "단순 변심",
+                Refund.ReturnReasonType.CHANGE_OF_MIND, List.of(new OrderCancellationStore.Selection(other.getOrderItemId(), 1)));
+        var first = store.requestWorkflow(orderNumber, member, defect);
+        store.holdReturn(first.id());
+        assertThat(store.workflow(orderNumber, member).options()).singleElement()
+                .satisfies(option -> assertThat(option.orderItemId()).isEqualTo(other.getOrderItemId()));
+        var second = store.requestWorkflow(orderNumber, member, changeOfMind);
+        assertThat(store.workflow(orderNumber, member).activeRequests())
+                .extracting(OrderCancellationStore.ActiveRequest::id).containsExactlyInAnyOrder(first.id(), second.id());
+        assertThatThrownBy(() -> store.requestWorkflow(orderNumber, member, defect)).isInstanceOf(PaymentConfirmationException.class);
+        store.withdrawWorkflow(orderNumber, member, second.id());
+        assertThat(store.workflow(orderNumber, member).options()).hasSize(1);
+        store.reserveWorkflow(store.inspectWorkflow(first.id(), true), true);
+        var replacement = store.requestWorkflow(orderNumber, member, changeOfMind);
+        var pending = store.inspectWorkflow(replacement.id(), true);
+        assertThatThrownBy(() -> store.reserveWorkflow(pending, true)).isInstanceOf(PaymentConfirmationException.class);
+        int paymentId = fixture.payment().getPaymentId();
+        store.complete(paymentId, first.id(), new TossCancellationGateway.Cancellation("first-" + first.id(),
+                defect.reason(), 700, CANCELED_AT, "DONE"));
+        assertThat(orders.findByOrderNumber(orderNumber).orElseThrow().getOrderStatus()).isEqualTo(Order.OrderStatusType.ORDERED);
+        store.reserveWorkflow(store.inspectWorkflow(replacement.id(), true), true);
+        store.complete(paymentId, replacement.id(), new TossCancellationGateway.Cancellation("second-" + replacement.id(),
+                changeOfMind.reason(), 300, CANCELED_AT, "DONE"));
+        assertThat(orders.findByOrderNumber(orderNumber).orElseThrow().getOrderStatus()).isEqualTo(Order.OrderStatusType.REFUNDED);
     }
 
     private Product workflowItem(Fixture fixture, OrderDelivery.DeliveryStatusType status) {
