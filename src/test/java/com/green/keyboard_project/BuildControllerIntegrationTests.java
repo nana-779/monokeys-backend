@@ -524,11 +524,14 @@ class BuildControllerIntegrationTests {
         mvc.perform(get("/api/cart").cookie(cookies))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].thumbnailUrl").value(housing87.getThumbnailUrl()))
                 .andExpect(jsonPath("$.data[0].partDetails.length()").value(4))
                 .andExpect(jsonPath("$.data[0].partDetails[0].partType").value("HOUSING"))
                 .andExpect(jsonPath("$.data[0].partDetails[0].name").value("알루미늄 87 하우징"))
                 .andExpect(jsonPath("$.data[0].partDetails[0].unitPrice").value(100000))
-                .andExpect(jsonPath("$.data[0].partDetails[3].partType").value("KEYCAP"));
+                .andExpect(jsonPath("$.data[0].partDetails[0].thumbnailUrl").value(housing87.getThumbnailUrl()))
+                .andExpect(jsonPath("$.data[0].partDetails[3].partType").value("KEYCAP"))
+                .andExpect(jsonPath("$.data[0].partDetails[3].thumbnailUrl").value(keycapPbt.getThumbnailUrl()));
     }
 
     @Test
@@ -722,5 +725,80 @@ class BuildControllerIntegrationTests {
                 assertThat(row.path("quantity").asInt()).isEqualTo(4);
             }
         }
+    }
+
+    @Test
+    void myOrdersIncludeCustomBuildRepresentativeAndPartThumbnails() throws Exception {
+        Cookie[] cookies = signupAndLogin("order-build-thumb@example.com");
+        User user = userRepository.findByEmail("order-build-thumb@example.com").orElseThrow();
+
+        String buildBody = """
+                {
+                  "buildName": "주문 썸네일 검증 빌드",
+                  "housingProductId": %d,
+                  "pcbProductId": %d,
+                  "switchProductId": %d,
+                  "keycapProductId": %d,
+                  "includeAssembly": true
+                }
+                """.formatted(
+                housing87.getProductId(),
+                pcb87Wireless.getProductId(),
+                switchLinear5Pin.getProductId(),
+                keycapPbt.getProductId()
+        );
+
+        String buildRes = mvc.perform(post("/api/builds/manual")
+                        .cookie(cookies)
+                        .contentType("application/json")
+                        .content(buildBody))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        int buildId = objectMapper.readTree(buildRes).path("data").path("buildId").asInt();
+        ManualBuild manualBuild = manualBuildRepository.findById(buildId).orElseThrow();
+
+        Order order = new Order();
+        order.setUser(user);
+        order.setOrderNumber("ORD-BUILD-THUMB");
+        order.setOrdererName(user.getName());
+        order.setOrdererEmail(user.getEmail());
+        order.setOrdererPhone("01012345678");
+        order.setPostalCode("04524");
+        order.setRoadAddress("서울 세종대로");
+        order.setDetailAddress("101호");
+        order.setOrderStatus(Order.OrderStatusType.ORDERED);
+        order.setTotalProductAmount(240_000);
+        order.setCouponDiscountAmount(0);
+        order.setDeliveryFee(0);
+        order.setFinalPayAmount(240_000);
+        order.setOrderedAt(LocalDateTime.now());
+        order.setCreatedAt(LocalDateTime.now());
+        entityManager.persist(order);
+
+        OrderItem orderItem = new OrderItem();
+        orderItem.setOrder(order);
+        orderItem.setManualBuild(manualBuild);
+        orderItem.setProductNameSnapshot(manualBuild.getBuildName());
+        orderItem.setOrderedPrice(240_000);
+        orderItem.setQuantity(1);
+        entityManager.persist(orderItem);
+        entityManager.flush();
+
+        mvc.perform(get("/api/orders/me").cookie(cookies))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].items[0].thumbnailUrl").value(housing87.getThumbnailUrl()))
+                .andExpect(jsonPath("$.data[0].items[0].parts.length()").value(4))
+                .andExpect(jsonPath("$.data[0].items[0].parts[0].partType").value("HOUSING"))
+                .andExpect(jsonPath("$.data[0].items[0].parts[0].thumbnailUrl").value(housing87.getThumbnailUrl()))
+                .andExpect(jsonPath("$.data[0].items[0].parts[3].partType").value("KEYCAP"))
+                .andExpect(jsonPath("$.data[0].items[0].parts[3].thumbnailUrl").value(keycapPbt.getThumbnailUrl()));
+
+        // 하우징 썸네일이 비어 있으면 다음 우선순위인 키캡 썸네일을 대표 이미지로 선택
+        housing87.setThumbnailUrl("");
+        productRepository.saveAndFlush(housing87);
+
+        mvc.perform(get("/api/orders/me/{orderNumber}", order.getOrderNumber()).cookie(cookies))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].thumbnailUrl").value(keycapPbt.getThumbnailUrl()));
     }
 }

@@ -672,6 +672,7 @@ public class CartService {
                         .name(entry.product().getName())
                         .unitPrice(entry.unitPrice())
                         .stockQuantity(entry.product().getStockQuantity())
+                        .thumbnailUrl(entry.product().getThumbnailUrl())
                         .build())
                 .toList();
         return builder.stockQuantity(maxStock)
@@ -682,14 +683,10 @@ public class CartService {
     }
 
     /**
-     * 부품 목록 중 첫 번째 유효한 썸네일 이미지 URL 추출
+     * 대표 외관 부품(하우징 우선)의 유효한 썸네일 이미지 URL 추출
      */
     private String extractThumbnail(List<Product> parts) {
-        return parts.stream()
-                .filter(p -> p != null && p.getThumbnailUrl() != null && !p.getThumbnailUrl().isBlank())
-                .map(Product::getThumbnailUrl)
-                .findFirst()
-                .orElse("");
+        return BuildThumbnailResolver.resolveFromProducts(parts);
     }
 
     private List<Product> getManualBuildProducts(int manualBuildId) {

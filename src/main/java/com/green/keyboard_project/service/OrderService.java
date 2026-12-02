@@ -354,13 +354,13 @@ public class OrderService {
         if (!manualIds.isEmpty()) {
             for (var part : manualBuildItemRepository.findWithProductByManualBuildIds(manualIds)) {
                 manualParts.computeIfAbsent(part.getManualBuild().getManualBuildId(), id -> new ArrayList<>())
-                        .add(new BuildPart(part.getProduct().getProductId(), part.getProduct().getName()));
+                        .add(toBuildPart(part.getProduct()));
             }
         }
         if (!autoIds.isEmpty()) {
             for (var part : autoBuildItemRepository.findWithProductByAutoBuildIds(autoIds)) {
                 autoParts.computeIfAbsent(part.getAutoBuild().getAutoBuildId(), id -> new ArrayList<>())
-                        .add(new BuildPart(part.getProduct().getProductId(), part.getProduct().getName()));
+                        .add(toBuildPart(part.getProduct()));
             }
         }
         for (var item : items) {
@@ -369,7 +369,7 @@ public class OrderService {
             else if (item.getAutoBuild() != null) parts = autoParts.getOrDefault(item.getAutoBuild().getAutoBuildId(), List.of());
             var product = item.getProduct();
 
-            String thumbnailUrl = extractThumbnailUrl(item, product);
+            String thumbnailUrl = extractThumbnailUrl(item, product, parts);
 
             var summary = new MyOrderSummary.Item(
                     item.getOrderItemId(),
@@ -700,10 +700,19 @@ public class OrderService {
                 .build();
     }
 
+    private BuildPart toBuildPart(Product product) {
+        return new BuildPart(
+                product.getProductId(),
+                product.getName(),
+                product.getDerivedPartType(),
+                product.getThumbnailUrl()
+        );
+    }
+
     /**
-     * 주문 품목에서 썸네일 이미지 URL 추출 (커스텀 키캡의 디자인 미리보기 이미지 우선)
+     * 주문 품목에서 썸네일 이미지 URL 추출 (커스텀 키캡 디자인 -> 단품 -> 커스텀 빌드 대표 부품 순)
      */
-    private String extractThumbnailUrl(OrderItem item, Product product) {
+    private String extractThumbnailUrl(OrderItem item, Product product, List<BuildPart> buildParts) {
         if (item.getCustomDesignData() != null && !item.getCustomDesignData().isBlank()) {
             try {
                 JsonNode node = objectMapper.readTree(item.getCustomDesignData());
@@ -718,7 +727,10 @@ public class OrderService {
             } catch (Exception ignored) {
             }
         }
-        return product != null ? product.getThumbnailUrl() : null;
+        if (product != null) {
+            return product.getThumbnailUrl();
+        }
+        return BuildThumbnailResolver.resolveRepresentativeThumbnail(buildParts);
     }
 
     private static boolean awaitingDeposit(Payment payment) {
