@@ -18,4 +18,5 @@ public class CartBuildPartResponse {
     private String name;
     private Integer unitPrice;
     private Integer stockQuantity;
+    private String thumbnailUrl;
 }
