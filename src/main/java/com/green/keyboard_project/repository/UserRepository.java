@@ -18,4 +18,9 @@ public interface UserRepository extends JpaRepository<User, Integer> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select u from User u where u.userId = :id")
     Optional<User> findByIdForWithdrawal(@Param("id") int id);
+
+    // 장바구니 담기·수량 변경: 같은 회원의 장바구니 변경 요청이 동시에 처리되지 않도록 회원 행을 잠금 조회
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.userId = :id")
+    Optional<User> findByIdForCartUpdate(@Param("id") int id);
 }

@@ -114,7 +114,9 @@ public class CartService {
      */
     @Transactional
     public void addCartItem(int userId, CartAddRequest request) {
-        User user = findUser(userId);
+        // 연타 등으로 같은 회원의 담기 요청이 동시에 들어와도 한 번에 하나씩 처리되도록 회원 행을 먼저 잠금
+        // (잠금 후에 장바구니를 조회해야 앞선 요청이 추가한 줄이 보여 같은 상품이 두 줄로 나뉘지 않음)
+        User user = findUserForCartUpdate(userId);
         int quantity = (request.getQuantity() != null && request.getQuantity() > 0) ? request.getQuantity() : 1;
         CartSnapshot snapshot = loadCartSnapshot(userId);
 
@@ -218,7 +220,8 @@ public class CartService {
      */
     @Transactional
     public void updateCartItemQuantity(int userId, int targetId, int quantity) {
-        findUser(userId);
+        // 담기·수량 변경이 동시에 일어나도 수량과 재고 검사가 서로 덮어쓰지 않도록 회원 행을 먼저 잠금
+        findUserForCartUpdate(userId);
         if (quantity <= 0) {
             throw new InvalidStateException("1개 이상의 수량만 지정할 수 있습니다.");
         }
@@ -799,6 +802,14 @@ public class CartService {
 
     private User findUser(int userId) {
         return userRepository.findById(userId)
+                .orElseThrow(() -> {
+                    log.warn("사용자를 찾을 수 없습니다. userId={}", userId);
+                    return new ResourceNotFoundException("사용자를 찾을 수 없습니다.");
+                });
+    }
+
+    private User findUserForCartUpdate(int userId) {
+        return userRepository.findByIdForCartUpdate(userId)
                 .orElseThrow(() -> {
                     log.warn("사용자를 찾을 수 없습니다. userId={}", userId);
                     return new ResourceNotFoundException("사용자를 찾을 수 없습니다.");
