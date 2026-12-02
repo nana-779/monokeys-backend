@@ -237,12 +237,11 @@ class OrderConfirmationIntegrationTests {
     }
 
     @Test
-    void confirmBlocksActiveOrCompletedRefunds() throws Exception {
+    void confirmBlocksActiveRefunds() throws Exception {
         for (Refund.RefundStatusType blockingStatus : new Refund.RefundStatusType[] {
                 Refund.RefundStatusType.PENDING_APPROVAL,
                 Refund.RefundStatusType.REQUESTED,
-                Refund.RefundStatusType.AWAITING_RETURN,
-                Refund.RefundStatusType.COMPLETED
+                Refund.RefundStatusType.AWAITING_RETURN
         }) {
             OrderFixture f = createPaidOrderFixture(OrderDelivery.DeliveryStatusType.DELIVERED, NOW);
             saveRefund(f.payment(), blockingStatus);

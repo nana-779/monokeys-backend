@@ -169,6 +169,47 @@ class OrderRefundHistoryIntegrationTests {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void remainingItemsCanBeConfirmedOrReturnedAfterPartialCancellation(boolean returnRemaining) throws Exception {
+        Fixture fixture = payment();
+        var order = fixture.payment().getOrder();
+        workflowItem(fixture, OrderDelivery.DeliveryStatusType.PREPARING);
+        var item = items.findByOrder(order).getFirst();
+        item.setQuantity(4);
+        item.setOrderedPrice(250);
+        items.saveAndFlush(item);
+        int memberId = fixture.owner().getUserId();
+
+        for (var type : List.of(Refund.RequestType.CANCELLATION, Refund.RequestType.RETURN)) {
+            boolean returning = type == Refund.RequestType.RETURN;
+            if (returning && !returnRemaining) break;
+            var request = new OrderCancellationStore.WorkflowRequest(type, "선택 상품 환불",
+                    returning ? Refund.ReturnReasonType.DEFECT : null,
+                    List.of(new OrderCancellationStore.Selection(item.getOrderItemId(), returning ? 3 : 1)));
+            var queued = store.requestWorkflow(fixture.orderNumber(), memberId, request);
+            store.reserveWorkflow(store.inspectWorkflow(queued.id(), returning), returning);
+            store.complete(fixture.payment().getPaymentId(), queued.id(), new TossCancellationGateway.Cancellation(
+                    "confirmed-" + queued.id(), request.reason(), queued.amount(), CANCELED_AT, "DONE"));
+            if (!returning) {
+                jdbc.update("UPDATE order_delivery SET delivery_status='SHIPPING' WHERE order_id=?", order.getOrderId());
+                mockMvc.perform(post("/api/orders/me/{number}/receipt", fixture.orderNumber()).cookie(cookie(fixture.owner())))
+                        .andExpect(status().isOk());
+            }
+        }
+        var confirm = post("/api/orders/me/{number}/confirm", fixture.orderNumber()).cookie(cookie(fixture.owner()));
+        if (returnRemaining) {
+            mockMvc.perform(confirm).andExpect(status().isBadRequest());
+            var listed = adminOrders.getAdminOrders().stream().filter(row -> row.id() == order.getOrderId()).findFirst().orElseThrow();
+            assertThat(listed.deliveryStatus()).isEqualTo("RETURNED");
+            assertThat(listed.items()).isEmpty();
+        } else {
+            mockMvc.perform(confirm).andExpect(status().isOk());
+            assertThat(orders.findByOrderNumber(fixture.orderNumber()).orElseThrow().getOrderStatus())
+                    .isEqualTo(Order.OrderStatusType.CONFIRMED);
+        }
+    }
+
     @Test
     void returnRequiresManualReceiptAndCollectionWithoutRestocking() throws Exception {
         Fixture fixture = payment();

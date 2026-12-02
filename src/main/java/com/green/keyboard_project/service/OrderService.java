@@ -264,13 +264,13 @@ public class OrderService {
             throw new InvalidStateException("수령 확인을 완료한 주문만 구매 확정할 수 있습니다.");
         }
 
-        boolean hasActiveOrCompletedRefund = refundRepository
+        boolean hasActiveRefund = refundRepository
                 .findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId())
                 .stream()
                 .map(Refund::getStatus)
                 .anyMatch(OrderService::isBlockingRefundStatus);
-        if (hasActiveOrCompletedRefund) {
-            throw new InvalidStateException("취소 또는 반품 처리 중이거나 환불 완료된 주문은 구매 확정할 수 없습니다.");
+        if (hasActiveRefund) {
+            throw new InvalidStateException("취소 또는 반품 처리 중인 주문은 구매 확정할 수 없습니다.");
         }
 
         order.setOrderStatus(Order.OrderStatusType.CONFIRMED);
@@ -279,8 +279,7 @@ public class OrderService {
     private static boolean isBlockingRefundStatus(Refund.RefundStatusType status) {
         return status == Refund.RefundStatusType.REQUESTED
                 || status == Refund.RefundStatusType.PENDING_APPROVAL
-                || status == Refund.RefundStatusType.AWAITING_RETURN
-                || status == Refund.RefundStatusType.COMPLETED;
+                || status == Refund.RefundStatusType.AWAITING_RETURN;
     }
 
     @Scheduled(fixedDelay = 10, timeUnit = TimeUnit.MINUTES)
