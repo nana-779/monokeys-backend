@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -416,9 +417,23 @@ class ReviewIntegrationTests {
                 .andExpect(jsonPath("$.data.ratingCounts['3']").value(1))
                 .andExpect(jsonPath("$.data.reviews[0].authorName").value("김*수"))
                 .andExpect(jsonPath("$.data.reviews[0].mine").value(true))
+                .andExpect(jsonPath("$.data.reviews[0].orderItemId").value(itemA.getOrderItemId()))
+                .andExpect(jsonPath("$.data.reviews[0].orderNumber").value(orderA.getOrderNumber()))
                 .andExpect(jsonPath("$.data.reviews[0].canEdit").value(false))
                 .andExpect(jsonPath("$.data.reviews[1].authorName").value("탈퇴한 회원"))
-                .andExpect(jsonPath("$.data.reviews[2].authorName").value("이*"));
+                .andExpect(jsonPath("$.data.reviews[1].orderItemId").value(nullValue()))
+                .andExpect(jsonPath("$.data.reviews[1].orderNumber").value(nullValue()))
+                .andExpect(jsonPath("$.data.reviews[2].authorName").value("이*"))
+                .andExpect(jsonPath("$.data.reviews[2].orderItemId").value(nullValue()))
+                .andExpect(jsonPath("$.data.reviews[2].orderNumber").value(nullValue()));
+
+        // 비로그인 공개 목록 조회에서는 모든 리뷰의 주문 식별자(orderItemId, orderNumber)를 노출하지 않는다
+        mvc.perform(get("/api/products/{productId}/reviews", keyboard.getProductId())
+                        .param("sort", "rating_desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reviews[0].mine").value(false))
+                .andExpect(jsonPath("$.data.reviews[0].orderItemId").value(nullValue()))
+                .andExpect(jsonPath("$.data.reviews[0].orderNumber").value(nullValue()));
     }
 
     @Test
@@ -444,9 +459,10 @@ class ReviewIntegrationTests {
                         .cookie(ownerCookie)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(new CreatePayload(
-                                item.getOrderItemId(), 5, "이미지 6장 시도", sixUrls
+                                item.getOrderItemId(), 5, "리뷰 이미지 여섯 장 첨부 제한 테스트입니다.", sixUrls
                         ))))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("리뷰 이미지는 최대 5장까지 첨부할 수 있습니다."));
 
         // 차단성 환불(REQUESTED)이 걸린 경우 작성 차단
         Order refundedOrder = createOrder(owner, Order.OrderStatusType.CONFIRMED, OrderDelivery.DeliveryStatusType.DELIVERED, now().minusDays(1));
@@ -470,6 +486,70 @@ class ReviewIntegrationTests {
                                 {"orderItemId":%d,"rating":5,"content":"환불 주문 리뷰 시도"}
                                 """.formatted(refundedItem.getOrderItemId())))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void rejectsReusingAnotherReviewsImageUrlAndPreservesOriginalFile() throws Exception {
+        User owner = createUser("원작성자");
+        User attacker = createUser("타인시도자");
+        Cookie ownerCookie = authCookie(owner);
+        Cookie attackerCookie = authCookie(attacker);
+        Product product = createProduct(housingCategory, "공용 이미지 검증 하우징");
+
+        Order ownerOrder = createOrder(owner, Order.OrderStatusType.CONFIRMED, OrderDelivery.DeliveryStatusType.DELIVERED, now().minusDays(2));
+        OrderItem ownerItem = createProductOrderItem(ownerOrder, product, null, 90_000, 1);
+
+        Order attackerOrder = createOrder(attacker, Order.OrderStatusType.CONFIRMED, OrderDelivery.DeliveryStatusType.DELIVERED, now().minusDays(2));
+        OrderItem attackerItem = createProductOrderItem(attackerOrder, product, null, 90_000, 1);
+
+        String ownerImageUrl = uploadPng(ownerCookie, "owner.png");
+        mvc.perform(post("/api/reviews")
+                        .cookie(ownerCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(new CreatePayload(
+                                ownerItem.getOrderItemId(), 5, "직접 업로드한 사진으로 작성한 정상 리뷰입니다.", List.of(ownerImageUrl)
+                        ))))
+                .andExpect(status().isCreated());
+
+        // 타인이 공개된 이미지 URL을 도용해 신규 리뷰 작성 시도 -> 400 차단
+        mvc.perform(post("/api/reviews")
+                        .cookie(attackerCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(new CreatePayload(
+                                attackerItem.getOrderItemId(), 5, "타인 리뷰 이미지 URL 도용 작성 시도입니다.", List.of(ownerImageUrl)
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("이미 다른 리뷰에서 사용 중인 이미지입니다."));
+
+        // 이미지 없이 정상 작성 후 수정 요청으로 타인 이미지 URL 도용 시도 -> 400 차단
+        MvcResult attackerRes = mvc.perform(post("/api/reviews")
+                        .cookie(attackerCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(new CreatePayload(
+                                attackerItem.getOrderItemId(), 4, "이미지 없이 먼저 등록하는 비교용 리뷰입니다.", List.of()
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        int attackerReviewId = mapper.readTree(attackerRes.getResponse().getContentAsString())
+                .path("data").path("reviewId").asInt();
+
+        mvc.perform(patch("/api/reviews/{reviewId}", attackerReviewId)
+                        .cookie(attackerCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(new UpdatePayload(
+                                4, "수정 요청으로 타인 이미지 도용을 시도합니다.", List.of(ownerImageUrl)
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("이미 다른 리뷰에서 사용 중인 이미지입니다."));
+
+        // 도용 시도자의 리뷰 삭제 후에도 원작성자의 이미지 파일과 조회가 정상 유지되는지 검증
+        mvc.perform(delete("/api/reviews/{reviewId}", attackerReviewId)
+                        .cookie(attackerCookie))
+                .andExpect(status().isOk());
+
+        assertThat(reviewDirFileCount()).isEqualTo(1);
+        String ownerImagePath = ownerImageUrl.replace("http://localhost:8080", "");
+        mvc.perform(get(ownerImagePath)).andExpect(status().isOk());
     }
 
     @Test

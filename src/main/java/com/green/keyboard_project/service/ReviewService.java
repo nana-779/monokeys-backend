@@ -618,6 +618,9 @@ public class ReviewService {
                 verifiedUrl = normalizedCandidate;
             } else {
                 verifiedUrl = imageStorageService.normalizeAndVerifyReviewImageUrl(raw);
+                if (isImageReferenced(verifiedUrl)) {
+                    throw new InvalidProductImageException("이미 다른 리뷰에서 사용 중인 이미지입니다.");
+                }
             }
             if (seen.add(verifiedUrl)) {
                 resolved.add(verifiedUrl);
@@ -650,9 +653,24 @@ public class ReviewService {
         return reviewImageRepository.saveAllAndFlush(entities);
     }
 
+    private boolean isImageReferenced(String url) {
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        String canonical = canonicalOrRaw(url);
+        if (reviewImageRepository.existsByImageUrl(canonical)) {
+            return true;
+        }
+        return !canonical.equals(url) && reviewImageRepository.existsByImageUrl(url);
+    }
+
     private void deleteFilesAfterCommit(Collection<String> urls) {
         if (urls == null || urls.isEmpty()) return;
-        List<String> targets = urls.stream().filter(Objects::nonNull).distinct().toList();
+        List<String> targets = urls.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .filter(url -> !isImageReferenced(url))
+                .toList();
         if (targets.isEmpty()) return;
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -704,6 +722,7 @@ public class ReviewService {
                 && !now.isAfter(editDeadline);
 
         String displayAuthor = resolveAuthorName(author, maskAuthor);
+        boolean exposeOrderInfo = mine || !maskAuthor;
         List<ReviewImageResponse> imageDtos = images.stream()
                 .map(img -> new ReviewImageResponse(img.getReviewImageId(), img.getImageUrl(), img.getDisplayOrder()))
                 .toList();
@@ -714,8 +733,8 @@ public class ReviewService {
                 orderItem.getProductNameSnapshot(),
                 extractThumbnailUrl(orderItem, product),
                 isProductAvailable(product),
-                orderItem.getOrderItemId(),
-                orderItem.getOrder().getOrderNumber(),
+                exposeOrderInfo ? orderItem.getOrderItemId() : null,
+                exposeOrderInfo ? orderItem.getOrder().getOrderNumber() : null,
                 isCustomKeycapItem(orderItem),
                 displayAuthor,
                 mine,

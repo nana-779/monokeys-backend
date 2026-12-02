@@ -10,7 +10,7 @@ public record ReviewResponse(
         String productName,
         String productThumbnailUrl,
         boolean productAvailable,
-        int orderItemId,
+        Integer orderItemId,
         String orderNumber,
         boolean customKeycap,
         String authorName,

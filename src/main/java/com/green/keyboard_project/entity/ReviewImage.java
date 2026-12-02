@@ -11,7 +11,7 @@ import lombok.Setter;
 @AllArgsConstructor
 @NoArgsConstructor
 @Entity
-@Table(name = "review_image")
+@Table(name = "review_image", uniqueConstraints = {@UniqueConstraint(name = "uq_review_image_url", columnNames = {"image_url"})})
 public class ReviewImage {
 
     @Id
