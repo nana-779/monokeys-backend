@@ -17,6 +17,7 @@ public class ProductImageWebConfig implements WebMvcConfigurer {
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         registerDirectory(registry, "/uploads/products/**", imageStorageService.getUploadDirectory());
         registerDirectory(registry, "/uploads/custom-keycaps/**", imageStorageService.getCustomKeycapDirectory());
+        registerDirectory(registry, "/uploads/reviews/**", imageStorageService.getReviewDirectory());
     }
 
     private void registerDirectory(ResourceHandlerRegistry registry, String pattern, Path directory) {

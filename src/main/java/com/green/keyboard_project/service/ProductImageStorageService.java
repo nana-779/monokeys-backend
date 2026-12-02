@@ -1,6 +1,7 @@
 package com.green.keyboard_project.service;
 
 import com.green.keyboard_project.exceptions.InvalidProductImageException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -10,26 +11,42 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
 public class ProductImageStorageService {
     private static final long PRODUCT_MAX_SIZE = 5L * 1024 * 1024;
     private static final long CUSTOM_KEYCAP_MAX_SIZE = 10L * 1024 * 1024;
+    private static final long REVIEW_MAX_SIZE = 5L * 1024 * 1024;
     private static final String PRODUCTS_PREFIX = "/uploads/products/";
     private static final String CUSTOM_KEYCAPS_PREFIX = "/uploads/custom-keycaps/";
+    private static final String REVIEWS_PREFIX = "/uploads/reviews/";
+    private static final String UUID_IMAGE_PATTERN = "^[0-9a-fA-F-]{36}\\.(jpg|png|webp)$";
 
     private final Path uploadDirectory;
     private final Path customKeycapDirectory;
+    private final Path reviewDirectory;
     private final String publicBaseUrl;
 
     public ProductImageStorageService(
+            String directory,
+            String customKeycapDirectory,
+            String publicBaseUrl
+    ) {
+        this(directory, customKeycapDirectory, "./uploads/reviews", publicBaseUrl);
+    }
+
+    @Autowired
+    public ProductImageStorageService(
             @Value("${app.upload.directory:./uploads/products}") String directory,
             @Value("${app.upload.custom-keycap-directory:./uploads/custom-keycaps}") String customKeycapDirectory,
+            @Value("${app.upload.review-directory:./uploads/reviews}") String reviewDirectory,
             @Value("${app.upload.public-base-url:http://localhost:8080}") String publicBaseUrl
     ) {
         this.uploadDirectory = Path.of(directory).toAbsolutePath().normalize();
         this.customKeycapDirectory = Path.of(customKeycapDirectory).toAbsolutePath().normalize();
+        this.reviewDirectory = Path.of(reviewDirectory).toAbsolutePath().normalize();
         this.publicBaseUrl = publicBaseUrl.replaceAll("/$", "");
     }
 
@@ -50,6 +67,17 @@ public class ProductImageStorageService {
                 CUSTOM_KEYCAPS_PREFIX,
                 CUSTOM_KEYCAP_MAX_SIZE,
                 "커스텀 키캡 이미지는 10MB 이하만 업로드할 수 있습니다."
+        );
+    }
+
+    /** 리뷰 첨부 이미지를 저장하고 공개 URL을 반환합니다. */
+    public String storeReviewImage(MultipartFile file) {
+        return storeInto(
+                file,
+                reviewDirectory,
+                REVIEWS_PREFIX,
+                REVIEW_MAX_SIZE,
+                "리뷰 이미지는 5MB 이하만 업로드할 수 있습니다."
         );
     }
 
@@ -92,16 +120,58 @@ public class ProductImageStorageService {
             baseDir = uploadDirectory;
         } else if (url.contains(CUSTOM_KEYCAPS_PREFIX)) {
             baseDir = customKeycapDirectory;
+        } else if (url.contains(REVIEWS_PREFIX)) {
+            baseDir = reviewDirectory;
         } else {
             return;
         }
         String filename = url.substring(url.lastIndexOf('/') + 1);
-        if (!filename.matches("[0-9a-fA-F-]{36}\\.(jpg|png|webp)")) return;
+        if (!filename.matches(UUID_IMAGE_PATTERN)) return;
         try {
-            Files.deleteIfExists(baseDir.resolve(filename).normalize());
+            Path target = baseDir.resolve(filename).normalize();
+            if (target.startsWith(baseDir)) {
+                Files.deleteIfExists(target);
+            }
         } catch (IOException e) {
             throw new IllegalStateException("기존 이미지를 삭제할 수 없습니다.", e);
         }
+    }
+
+    /** 업로드된 리뷰 이미지 URL의 형식과 실제 파일 존재 여부를 검증하고 정규화 URL을 반환합니다. */
+    public String normalizeAndVerifyReviewImageUrl(String rawUrl) {
+        String filename = extractReviewFilename(rawUrl)
+                .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 리뷰 이미지 경로입니다."));
+        Path target = reviewDirectory.resolve(filename).normalize();
+        if (!target.startsWith(reviewDirectory) || !Files.isRegularFile(target)) {
+            throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
+        }
+        return publicBaseUrl + REVIEWS_PREFIX + filename;
+    }
+
+    /** URL 문자열이 서버 리뷰 이미지 경로 규격과 일치하면 파일명을 추출합니다. */
+    public Optional<String> extractReviewFilename(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = rawUrl.trim();
+        String expectedFullPrefix = publicBaseUrl + REVIEWS_PREFIX;
+        String filename;
+        if (trimmed.startsWith(expectedFullPrefix)) {
+            filename = trimmed.substring(expectedFullPrefix.length());
+        } else if (trimmed.startsWith(REVIEWS_PREFIX)) {
+            filename = trimmed.substring(REVIEWS_PREFIX.length());
+        } else {
+            return Optional.empty();
+        }
+        if (!filename.matches(UUID_IMAGE_PATTERN)) {
+            return Optional.empty();
+        }
+        return Optional.of(filename);
+    }
+
+    /** 저장 파일명을 외부 접근용 리뷰 이미지 URL로 변환합니다. */
+    public String reviewImageUrl(String filename) {
+        return publicBaseUrl + REVIEWS_PREFIX + filename;
     }
 
     public Path getUploadDirectory() {
@@ -110,6 +180,10 @@ public class ProductImageStorageService {
 
     public Path getCustomKeycapDirectory() {
         return customKeycapDirectory;
+    }
+
+    public Path getReviewDirectory() {
+        return reviewDirectory;
     }
 
     private String extension(String originalFilename) {

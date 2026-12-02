@@ -5,6 +5,7 @@ import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.ColumnDefault;
 
 import java.time.LocalDateTime;
 
@@ -38,6 +39,10 @@ public class Review {
 
     @Column(name = "content", nullable = false, columnDefinition = "TEXT")
     private String content;
+
+    @ColumnDefault("0")
+    @Column(name = "edit_count", nullable = false)
+    private int editCount = 0;
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
