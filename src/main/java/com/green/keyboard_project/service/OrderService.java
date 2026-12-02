@@ -13,11 +13,12 @@ import com.green.keyboard_project.dto.order.OrderResponse;
 import com.green.keyboard_project.entity.*;
 import com.green.keyboard_project.exceptions.AuthorizationFailureException;
 import com.green.keyboard_project.exceptions.InvalidStateException;
+import com.green.keyboard_project.exceptions.PaymentLockFailure;
+import com.green.keyboard_project.exceptions.ResourceConflictException;
 import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.repository.AutoBuildItemRepository;
 import com.green.keyboard_project.repository.ManualBuildItemRepository;
-import com.green.keyboard_project.repository.ProductRepository;
 import com.green.keyboard_project.repository.RefundRepository;
 import com.green.keyboard_project.repository.orders.OrderDeliveryRepository;
 import com.green.keyboard_project.repository.payment.PaymentRepository;
@@ -27,26 +28,42 @@ import com.green.keyboard_project.repository.orders.OrderRepository;
 import com.green.keyboard_project.repository.UserRepository;
 import com.green.keyboard_project.service.payment.TossOrderConfirmClient;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.springframework.scheduling.annotation.Scheduled;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class OrderService {
+    private static final Set<String> UNCONFIRMED_FAILURE_CODES = Set.of(
+            "CONFIRM_FAILED", "NETWORK_ERROR", "TIMEOUT", "PROVIDER_STATUS_UNHEALTHY",
+            "FAILED_INTERNAL_SYSTEM_PROCESSING", "FAILED_PAYMENT_INTERNAL_SYSTEM_PROCESSING", "UNKNOWN");
+    private static final String STOCK_SHORTAGE = "상품의 재고가 부족합니다.";
+    private static final String AWAITING_DEPOSIT = "가상계좌가 발급되어 입금 대기 중입니다. 주문 내역을 확인해 주세요.";
+    private static final String PAYMENT_REVIEW = "결제 결과를 확인하지 못했습니다. 다시 결제하지 말고 관리자에게 문의해 주세요.";
+    private final Map<String, PendingApproval> unresolvedApprovals = new ConcurrentHashMap<>();
+
     private final OrderRepository orderRepository;         // 주문(Order) 데이터 접근 계층
     private final OrderItemRepository orderItemRepository; // 주문 상품(OrderItem) 데이터 접근 계층
     private final UserRepository userRepository;           // 주문자 회원(User) 조회용
-    private final ProductRepository productRepository;     // 상품(Product) 조회용
     private final CartItemRepository cartItemRepository;    // 장바구니(Cart) 조회용
     private final PaymentRepository paymentRepository;     // 결제(Payment) 데이터 접근 계층
     private final RefundRepository refundRepository;       // 취소·반품(Refund) 이력 확인용
@@ -54,10 +71,10 @@ public class OrderService {
     private final OrderDeliveryRepository orderDeliveryRepository; // order_delivery에 접근
     private final EntityManager entityManager;             // 결제 잠금 후 최신 주문 상태 재조회용
 
-    private final CartService cartService;
-
     private final ManualBuildItemRepository manualBuildItemRepository;
     private final AutoBuildItemRepository autoBuildItemRepository;
+    private final CartService cartService;
+    private final PlatformTransactionManager transactionManager;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -221,7 +238,8 @@ public class OrderService {
 
         Payment payment = paymentRepository.findLockedByOrderId(order.getOrderId())
                 .orElseThrow(() -> new InvalidStateException("결제 완료된 주문만 구매 확정할 수 있습니다."));
-        entityManager.refresh(order);
+        // 결제 잠금을 기다리는 동안 주문이 바뀔 수 있어 캐시된 상태를 버리고 다시 읽습니다.
+        entityManager.refresh(order, LockModeType.PESSIMISTIC_WRITE);
 
         if (payment.getPaymentStatus() != Payment.PaymentStatusType.PAID || payment.getCancelledAt() != null) {
             throw new InvalidStateException("결제 완료된 주문만 구매 확정할 수 있습니다.");
@@ -265,15 +283,34 @@ public class OrderService {
         orderDeliveryRepository.completeOverdueDeliveries();
     }
 
+    /**
+     * 30분 지난 미결제 주문을 각자 별도 트랜잭션에서 정리합니다.
+     * 한 주문이 결제 중이거나 잠금 대기가 길어져도 다른 주문 정리를 이어갈 수 있습니다.
+     */
     @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.MINUTES)
-    @Transactional
     public void cancelExpiredPendingOrders() {
-        List<Integer> expiredOrderIds = orderRepository.findExpiredPendingOrderIds();
-        if (expiredOrderIds.isEmpty()) {
+        LocalDateTime cutoff = LocalDateTime.now().minusMinutes(30);
+        var transaction = new TransactionTemplate(transactionManager);
+        transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        for (int orderId : orderRepository.findExpiredOrderIds(Order.OrderStatusType.PENDING, cutoff)) {
+            try {
+                transaction.executeWithoutResult(status -> cancelExpiredOrder(orderId, cutoff));
+            } catch (RuntimeException failure) {
+                if (!PaymentLockFailure.matches(failure)) throw failure;
+                log.warn("미결제 자동 취소 잠금 대기: orderId={}", orderId);
+            }
+        }
+    }
+
+    private void cancelExpiredOrder(int orderId, LocalDateTime cutoff) {
+        var order = orderRepository.findByOrderIdForUpdate(orderId).orElse(null);
+        if (order == null || order.getOrderStatus() != Order.OrderStatusType.PENDING
+                || order.getCreatedAt().isAfter(cutoff)
+                || unresolvedApprovals.containsKey(order.getOrderNumber())
+                || paymentRepository.findByOrder_OrderId(orderId).isPresent()) {
             return;
         }
-        orderItemRepository.deleteByOrderIds(expiredOrderIds);
-        orderRepository.deleteByOrderIds(expiredOrderIds);
+        deletePendingOrder(order);
     }
 
     // 회원 번호가 없는 요청은 조회를 시작하기 전에 막습니다.
@@ -386,106 +423,195 @@ public class OrderService {
     /**
      * 토스페이먼츠 결제 승인 완료 처리 (실제 토스 서버 최종 승인 후 DB 반영)
      */
-    @Transactional
     public OrderResponse completePayment(Integer userId, String orderNumber, String paymentKey, int amount) {
-        Order order = orderRepository.findByOrderNumber(orderNumber)
-                .orElseThrow(() -> new ResourceNotFoundException("주문 정보를 찾을 수 없습니다."));
+        return processPayment(userId, orderNumber, paymentKey, amount, false);
+    }
 
-        Order.OrderStatusType orderStatusType = order.getOrderStatus();
+    /** 토스의 승인 결과를 조회해 주문을 복구합니다. 승인 요청을 다시 전송하지 않습니다. */
+    public OrderResponse recoverPayment(Integer userId, String orderNumber, String paymentKey, int amount) {
+        return processPayment(userId, orderNumber, paymentKey, amount, true);
+    }
 
+    // DB 커밋 중 실패해도 콜백 밖에서 감지합니다. PG 호출 뒤 실패하면 별도 트랜잭션에서 조회만 합니다.
+    private OrderResponse processPayment(Integer userId, String orderNumber, String paymentKey, int amount,
+                                         boolean lookupOnly) {
+        var attempt = new PaymentAttempt();
+        try {
+            OrderResponse response = new TransactionTemplate(transactionManager).execute(status -> {
+                try {
+                    return completePaymentInTransaction(userId, orderNumber, paymentKey, amount, attempt, lookupOnly);
+                } catch (CommittedPaymentStateException outcome) {
+                    attempt.committedOutcome = outcome;
+                    return null;
+                }
+            });
+            if (attempt.committedOutcome != null) throw attempt.committedOutcome;
+            return response;
+        } catch (RuntimeException failure) {
+            if (attempt.pgStarted && !(failure instanceof CommittedPaymentStateException)
+                    && unresolvedApprovals.containsKey(orderNumber)
+                    && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                log.warn("승인 후 결제 저장 상태 확인 필요: orderNumber={}", orderNumber);
+                return recoverPayment(userId, orderNumber, paymentKey, amount);
+            }
+            if ((lookupOnly || attempt.recovering) && !(failure instanceof CommittedPaymentStateException)
+                    && !(failure instanceof AuthorizationFailureException)
+                    && !(failure instanceof UnauthenticatedException) && !(failure instanceof ResourceNotFoundException)) {
+                log.warn("결제 복구 결과 관리자 확인 필요: orderNumber={}", orderNumber);
+                throw new ResourceConflictException(PAYMENT_REVIEW);
+            }
+            if (!PaymentLockFailure.matches(failure)) throw failure;
+            if (attempt.pgStarted) throw new ResourceConflictException(PaymentLockFailure.CHECK_MESSAGE);
+            throw new PaymentLockFailure.BeforeApproval();
+        }
+    }
+
+    private OrderResponse completePaymentInTransaction(Integer userId, String orderNumber, String paymentKey,
+                                                       int amount, PaymentAttempt attempt, boolean lookupOnly) {
         if (userId == null) {
             throw new UnauthenticatedException("결제 승인을 진행하려면 로그인이 필요합니다.");
         }
+        Order order = orderRepository.findByOrderNumberForUpdate(orderNumber)
+                .orElseThrow(() -> new ResourceNotFoundException("주문 정보를 찾을 수 없습니다."));
         if (order.getUser() == null || !Objects.equals(order.getUser().getUserId(), userId)) {
             throw new AuthorizationFailureException("본인의 주문만 결제를 진행할 수 있습니다.");
         }
+        PendingApproval pending = unresolvedApprovals.get(orderNumber);
+        boolean recovering = lookupOnly || pending != null;
+        attempt.recovering = recovering;
 
-        if (orderStatusType == Order.OrderStatusType.ORDERED) {
-            List<OrderItem> items = orderItemRepository.findByOrder(order);
-            return toOrderResponse(order, items);
+        if (order.getOrderStatus() == Order.OrderStatusType.FAILED) {
+            throw new CommittedPaymentStateException("이미 결제에 실패한 주문입니다.");
         }
-
-        if (orderStatusType == Order.OrderStatusType.CANCELLED
-                || orderStatusType == Order.OrderStatusType.REFUNDED
-                || orderStatusType == Order.OrderStatusType.FAILED) {
-            throw new InvalidStateException("이미 취소되었거나 실패한 주문입니다.");
+        if (order.getOrderStatus() == Order.OrderStatusType.CANCELLED || order.getOrderStatus() == Order.OrderStatusType.REFUNDED) {
+            if (recovering) throw new ResourceConflictException(PAYMENT_REVIEW);
+            throw new InvalidStateException("이미 취소된 주문입니다.");
         }
 
         if (order.getFinalPayAmount() != amount) {
             throw new InvalidStateException("결제 금액이 주문 금액과 일치하지 않습니다. (요청 금액: " + amount + "원, 주문 금액: " + order.getFinalPayAmount() + "원)");
         }
 
-        // 결제 승인 완료 시점에 실제 재고 검사
-        List<OrderItem> items = orderItemRepository.findByOrder(order);
-        // 재고가 검증 및 차감
-        deductStock(items);
-
-        // 재고 확인 완료 후 토스페이먼츠 공식 서버 최종 승인 요청 (승인 실패 시 예외 발생 -> 롤백)
-        Payment.PaymentMethodType paymentMethod = tossOrderConfirmClient.confirmPayment(
-                paymentKey,
-                orderNumber,
-                order.getFinalPayAmount()
-        );
-
-        try {
-            // 주문 상태를 결제 완료(ORDERED)로 변경 및 결제 승인 시각 기록
-            order.setOrderStatus(Order.OrderStatusType.ORDERED);
-            order.setOrderedAt(LocalDateTime.now());
-            orderRepository.save(order);
-
-            // 결제(Payment) 이력 저장
-            Payment payment = new Payment();
-            payment.setOrder(order);
-            payment.setPaymentMethod(paymentMethod);
-            payment.setPgProvider("TOSS");
-            payment.setPgTid(paymentKey);
-            payment.setPaymentStatus(Payment.PaymentStatusType.PAID);
-            payment.setPaidAmount(amount);
-            payment.setPaidAt(LocalDateTime.now());
-            paymentRepository.save(payment);
-
-            // 결제가 완료된 주문의 배송 준비 행 생성
-            OrderDelivery delivery = new OrderDelivery();
-            delivery.setOrder(order);
-            delivery.setDeliveryStatus(OrderDelivery.DeliveryStatusType.PREPARING);
-            orderDeliveryRepository.save(delivery);
-
-            // 결제 성공 시 회원의 장바구니 비우기
-            if (order.getUser() != null) {
-                List<CartItem> userCartItems = cartItemRepository.findByUser_UserId(order.getUser().getUserId());
-                for (OrderItem orderItem : items) {
-                    for (CartItem cartItem : userCartItems) {
-                        boolean matchProduct = false;
-                        if (orderItem.getProduct() != null && cartItem.getProduct() != null) {
-                            boolean sameId = cartItem.getProduct().getProductId() == orderItem.getProduct().getProductId();
-
-                            boolean hasCustomDesign = (orderItem.getCustomDesignData() != null && !orderItem.getCustomDesignData().isBlank()) || (cartItem.getCustomDesignData() != null && !cartItem.getCustomDesignData().isBlank());
-
-                            if (hasCustomDesign) {
-                                matchProduct = sameId && Objects.equals(orderItem.getCustomDesignData(), cartItem.getCustomDesignData());
-                            } else {
-                                matchProduct = sameId; // 순수 일반 상품은 productId만 비교
-                            }
-                        }
-                        boolean matchManual = orderItem.getManualBuild() != null
-                                && cartItem.getManualBuild() != null
-                                && cartItem.getManualBuild().getManualBuildId() == orderItem.getManualBuild().getManualBuildId();
-                        boolean matchAuto = orderItem.getAutoBuild() != null
-                                && cartItem.getAutoBuild() != null
-                                && cartItem.getAutoBuild().getAutoBuildId() == orderItem.getAutoBuild().getAutoBuildId();
-                        if (matchProduct || matchManual || matchAuto) {
-                            cartItemRepository.delete(cartItem);
-                        }
-                    }
+        var existingPayment = paymentRepository.findByOrder_OrderId(order.getOrderId());
+        if (existingPayment.isPresent()) {
+            Payment saved = existingPayment.get();
+            if ("TOSS".equals(saved.getPgProvider()) && Objects.equals(paymentKey, saved.getPgTid())
+                    && saved.getCancelledAt() == null) {
+                if (awaitingDeposit(saved) && order.getOrderStatus() == Order.OrderStatusType.PENDING) {
+                    throw new InvalidStateException(AWAITING_DEPOSIT);
+                }
+                if (saved.getPaymentStatus() == Payment.PaymentStatusType.PAID && saved.getPaidAmount() == amount
+                        && (order.getOrderStatus() == Order.OrderStatusType.ORDERED
+                        || order.getOrderStatus() == Order.OrderStatusType.CONFIRMED)) {
+                    return toOrderResponse(order, orderItemRepository.findByOrder(order));
                 }
             }
-        } catch (Exception e) {
-            // 어떤 이유에서든 실패한다면 결제 취소
-            tossOrderConfirmClient.cancelPayment(paymentKey, "주문 후처리 실패(재고 부족 등)로 인한 자동 결제 취소");
-            throw e;
+            throw new InvalidStateException("기존 결제 정보와 요청이 일치하지 않거나 결제를 다시 진행할 수 없는 주문입니다.");
+        }
+        if (order.getOrderStatus() != Order.OrderStatusType.PENDING) {
+            throw new InvalidStateException("결제를 진행할 수 없는 주문입니다.");
         }
 
+        TossOrderConfirmClient.Approval approval = null;
+        if (recovering) {
+            if (pending != null && !pending.paymentKey().equals(paymentKey)) {
+                throw new ResourceConflictException(PAYMENT_REVIEW);
+            }
+            approval = tossOrderConfirmClient.lookupCompletedPayment(paymentKey, orderNumber, amount);
+            if (approval.status() != TossOrderConfirmClient.ApprovalStatus.DONE
+                    || pending != null && pending.mismatch()) {
+                throw new ResourceConflictException(PAYMENT_REVIEW);
+            }
+            // 조회로 승인 완료를 확인한 주문도 DB 저장이 끝날 때까지 만료 삭제를 막습니다.
+            if (pending == null) unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, false));
+        }
+
+        // 주문을 잠근 상태에서 상품을 번호순으로 잠급니다. 기다린 요청은 최신 재고를 검사하고,
+        // 부족하면 PG를 호출하지 않습니다. 결제 성공까지 재고는 차감하지 않습니다.
+        Map<Product, Integer> stock = cartService.lockOrderStock(order.getOrderId());
+        if (stock.keySet().stream().anyMatch(product -> product.isDeleted() || !product.isActive())) {
+            if (recovering) throw new ResourceConflictException(PAYMENT_REVIEW);
+            order.setOrderStatus(Order.OrderStatusType.FAILED);
+            throw new CommittedPaymentStateException("판매 중인 상품이 아닙니다.");
+        }
+        if (stock.entrySet().stream().anyMatch(entry -> entry.getKey().getStockQuantity() < entry.getValue())) {
+            if (recovering) throw new ResourceConflictException(PAYMENT_REVIEW);
+            order.setOrderStatus(Order.OrderStatusType.FAILED);
+            throw new CommittedPaymentStateException(STOCK_SHORTAGE);
+        }
+        List<OrderItem> items = orderItemRepository.findByOrder(order);
+
+        if (!recovering) {
+            unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, false));
+            attempt.pgStarted = true;
+            try {
+                approval = tossOrderConfirmClient.confirmPayment(paymentKey, orderNumber, amount);
+            } catch (TossOrderConfirmClient.UncertainApproval failure) {
+                if (failure.isMismatch()) unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, true));
+                throw failure;
+            } catch (TossOrderConfirmClient.DeclinedApproval declined) {
+                unresolvedApprovals.remove(orderNumber);
+                order.setOrderStatus(Order.OrderStatusType.FAILED);
+                throw new CommittedPaymentStateException(declined.getMessage());
+            } catch (InvalidStateException unavailable) {
+                // PG 자격 증명이 없어 호출할 수 없는 로컬 오류입니다.
+                unresolvedApprovals.remove(orderNumber);
+                throw unavailable;
+            }
+        }
+        logUncommittedApproval(orderNumber, approval.status());
+        stock.forEach((product, quantity) -> product.setStockQuantity(product.getStockQuantity() - quantity));
+
+        Payment payment = new Payment();
+        payment.setOrder(order);
+        payment.setPaymentMethod(approval.method());
+        payment.setPgProvider("TOSS");
+        payment.setPgTid(paymentKey);
+        if (approval.status() == TossOrderConfirmClient.ApprovalStatus.WAITING_FOR_DEPOSIT) {
+            // 발급 시 재고는 확보하되 입금 확인 전 배송을 준비하거나 결제 완료로 응답하지 않습니다.
+            payment.setPaymentStatus(Payment.PaymentStatusType.READY);
+            paymentRepository.save(payment);
+            throw new CommittedPaymentStateException(AWAITING_DEPOSIT);
+        }
+
+        LocalDateTime paidAt = LocalDateTime.now();
+        order.setOrderStatus(Order.OrderStatusType.ORDERED);
+        order.setOrderedAt(paidAt);
+        payment.setPaymentStatus(Payment.PaymentStatusType.PAID);
+        payment.setPaidAmount(amount);
+        payment.setPaidAt(paidAt);
+        paymentRepository.save(payment);
+
+        OrderDelivery delivery = new OrderDelivery();
+        delivery.setOrder(order);
+        delivery.setDeliveryStatus(OrderDelivery.DeliveryStatusType.PREPARING);
+        orderDeliveryRepository.save(delivery);
+
+        removePurchasedCartItems(userId, items);
         return toOrderResponse(order, items);
+    }
+
+    private void removePurchasedCartItems(int userId, List<OrderItem> items) {
+        List<CartItem> userCartItems = cartItemRepository.findByUser_UserId(userId);
+        for (OrderItem orderItem : items) {
+            for (CartItem cartItem : userCartItems) {
+                boolean matchProduct = false;
+                if (orderItem.getProduct() != null && cartItem.getProduct() != null) {
+                    boolean sameId = cartItem.getProduct().getProductId() == orderItem.getProduct().getProductId();
+                    boolean hasCustomDesign = (orderItem.getCustomDesignData() != null && !orderItem.getCustomDesignData().isBlank())
+                            || (cartItem.getCustomDesignData() != null && !cartItem.getCustomDesignData().isBlank());
+                    matchProduct = sameId && (!hasCustomDesign
+                            || Objects.equals(orderItem.getCustomDesignData(), cartItem.getCustomDesignData()));
+                }
+                boolean matchManual = orderItem.getManualBuild() != null && cartItem.getManualBuild() != null
+                        && cartItem.getManualBuild().getManualBuildId() == orderItem.getManualBuild().getManualBuildId();
+                boolean matchAuto = orderItem.getAutoBuild() != null && cartItem.getAutoBuild() != null
+                        && cartItem.getAutoBuild().getAutoBuildId() == orderItem.getAutoBuild().getAutoBuildId();
+                if (matchProduct || matchManual || matchAuto) {
+                    cartItemRepository.delete(cartItem);
+                }
+            }
+        }
     }
 
     /**
@@ -496,26 +622,45 @@ public class OrderService {
         if (userId == null) {
             throw new UnauthenticatedException("결제 취소를 진행하려면 로그인이 필요합니다.");
         }
-        orderRepository.findByOrderNumber(orderNumber).ifPresent(order -> {
+        findOrderForCancellation(orderNumber).ifPresent(order -> {
             // 본인 주문이 아니면 취소 불가
             if (order.getUser() == null || !Objects.equals(order.getUser().getUserId(), userId)) {
                 throw new AuthorizationFailureException("본인의 주문만 취소 처리할 수 있습니다.");
             }
             if (order.getOrderStatus() == Order.OrderStatusType.PENDING) {
+                if (unresolvedApprovals.containsKey(orderNumber)) throw new ResourceConflictException(PAYMENT_REVIEW);
+                if (paymentRepository.findByOrder_OrderId(order.getOrderId()).isPresent()) {
+                    throw new InvalidStateException("결제 기록이 있는 주문입니다. 주문 내역을 확인해 주세요.");
+                }
+                // 이전 프론트의 승인 오류 통지에는 타임아웃도 포함됩니다. 확정 실패는 승인에서 직접 저장합니다.
+                if (code != null && UNCONFIRMED_FAILURE_CODES.contains(code.toUpperCase(Locale.ROOT))) return;
                 boolean isUserCancel = "USER_CANCEL".equalsIgnoreCase(code)
                         || "PAY_PROCESS_CANCELED".equalsIgnoreCase(code)
                         || "WIDGET_NOT_READY".equalsIgnoreCase(code);
                 if (isUserCancel) {
                     // 결제 도중 취소로 주문 내역 삭제
-                    orderItemRepository.deleteByOrder(order);
-                    orderRepository.delete(order);
+                    deletePendingOrder(order);
                 } else {
                     // 결제 실패 기록 저장
                     order.setOrderStatus(Order.OrderStatusType.FAILED);
-                    orderRepository.save(order);
                 }
             }
         });
+    }
+
+    // 호출자는 주문을 잠그고 결제 기록이 없는 것을 확인했습니다. 미결제 주문은 재고를 차감한 적이 없습니다.
+    private void deletePendingOrder(Order order) {
+        orderItemRepository.deleteByOrder(order);
+        orderRepository.delete(order);
+    }
+
+    private Optional<Order> findOrderForCancellation(String orderNumber) {
+        try {
+            return orderRepository.findByOrderNumberForUpdate(orderNumber);
+        } catch (RuntimeException failure) {
+            if (!PaymentLockFailure.matches(failure)) throw failure;
+            throw new ResourceConflictException(PaymentLockFailure.RETRY_MESSAGE);
+        }
     }
 
     /**
@@ -576,62 +721,41 @@ public class OrderService {
         return product != null ? product.getThumbnailUrl() : null;
     }
 
-    /**
-     * 주문 품목들의 재고 검증 및 차감 (단품, 수동 빌드 부품, 자동 빌드 부품 일괄 처리)
-     */
-    private void deductStock(List<OrderItem> items) {
-        if (items == null || items.isEmpty()) return;
+    private static boolean awaitingDeposit(Payment payment) {
+        return payment.getPaymentMethod() == Payment.PaymentMethodType.VIRTUAL_ACCOUNT
+                && payment.getPaymentStatus() == Payment.PaymentStatusType.READY && payment.getPaidAt() == null;
+    }
 
-        Map<Integer, Integer> requiredByProductId = new LinkedHashMap<>();
-
-        for (OrderItem item : items) {
-            int qty = item.getQuantity();
-            if (qty <= 0) continue;
-            // 1. 단품 상품 & 커스텀 키캡
-            if (item.getProduct() != null) {
-                requiredByProductId.merge(item.getProduct().getProductId(), qty, Integer::sum);
-            }
-            // 2. 수동 조립 키보드 부품
-            else if (item.getManualBuild() != null) {
-                var parts = manualBuildItemRepository.findWithProductByManualBuildIds(
-                        List.of(item.getManualBuild().getManualBuildId())
-                );
-                for (var part : parts) {
-                    if (part.getProduct() != null) {
-                        requiredByProductId.merge(part.getProduct().getProductId(), qty, Integer::sum);
-                    }
+    // 결제사 결과는 DB 롤백으로 되돌릴 수 없습니다. 실제 커밋이 끝났을 때만 미확정 표식을 지웁니다.
+    private void logUncommittedApproval(String orderNumber, TossOrderConfirmClient.ApprovalStatus pgStatus) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) {
+                    log.error("PG 결과와 주문 저장 상태 확인 필요: orderNumber={}, pgStatus={}", orderNumber, pgStatus);
                 }
             }
-            // 3. 자동 추천 키보드 부품
-            else if (item.getAutoBuild() != null) {
-                var parts = autoBuildItemRepository.findWithProductByAutoBuildIds(
-                        List.of(item.getAutoBuild().getAutoBuildId())
-                );
-                for (var part : parts) {
-                    if (part.getProduct() != null) {
-                        requiredByProductId.merge(part.getProduct().getProductId(), qty, Integer::sum);
-                    }
-                }
+
+            @Override
+            public void afterCommit() {
+                unresolvedApprovals.remove(orderNumber);
             }
-        }
-        for (Map.Entry<Integer, Integer> entry : requiredByProductId.entrySet()) {
-            int productId = entry.getKey();
-            int totalRequiredQty = entry.getValue();
-            Product product = productRepository.findById(productId)
-                    .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다. (ID: " + productId + ")"));
-            if (product.getStockQuantity() < totalRequiredQty) {
-                throw new InvalidStateException("상품 재고가 부족합니다. (" + product.getName()
-                        + ", 현재 재고: " + product.getStockQuantity() + "개, 필요 수량: " + totalRequiredQty + "개)");
-            }
-            // 재고 일괄 차감
-            product.setStockQuantity(product.getStockQuantity() - totalRequiredQty);
+        });
+    }
+
+    private record PendingApproval(String paymentKey, boolean mismatch) {
+        @Override public String toString() { return "PendingApproval[redacted]"; }
+    }
+
+    private static final class CommittedPaymentStateException extends InvalidStateException {
+        private CommittedPaymentStateException(String message) {
+            super(message);
         }
     }
-    private void deductProductStock(Product product, int quantity) {
-        if (product == null) return;
-        if (product.getStockQuantity() < quantity) {
-            throw new InvalidStateException("상품 재고가 부족합니다. (" + product.getName() + ")");
-        }
-        product.setStockQuantity(product.getStockQuantity() - quantity);
+
+    private static final class PaymentAttempt {
+        private boolean pgStarted;
+        private boolean recovering;
+        private CommittedPaymentStateException committedOutcome;
     }
 }

@@ -1,5 +1,7 @@
 package com.green.keyboard_project.config.tosspayments;
 
+import com.green.keyboard_project.service.payment.TossPaymentLookup;
+
 import com.green.keyboard_project.dto.payment.OrderCancellationRequest.RefundAccount;
 import com.green.keyboard_project.service.payment.TossCancellationGateway;
 import com.green.keyboard_project.service.payment.TossCancellationGateway.Failure.Kind;
@@ -50,8 +52,7 @@ public final class TossCancellationClient implements TossCancellationGateway {
 
     @Override
     public Snapshot lookup(String paymentKey) {
-        return exchange(() -> http.get().uri("/v1/payments/{paymentKey}", paymentKey)
-                .retrieve().toEntity(String.class));
+        return exchange(() -> TossPaymentLookup.byKey(http, paymentKey));
     }
 
     @Override

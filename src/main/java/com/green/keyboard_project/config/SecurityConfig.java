@@ -63,7 +63,8 @@ public class SecurityConfig {
                         // 장바구니 및 커스텀 키캡 업로드/삭제 API 보호
                         .requestMatchers("/api/cart/**", "/api/custom-keycaps/**").authenticated()
                         // 결제 승인 및 실패/취소 통지 API 보호
-                        .requestMatchers(HttpMethod.POST, "/api/payments/complete", "/api/payments/fail").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/payments/complete",
+                                "/api/payments/complete/recover", "/api/payments/fail").authenticated()
                         // 환불 관련 API 보호
                         .requestMatchers("/api/payments/orders/{orderNumber}/refund/eligibility").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/payments/orders/{orderNumber}/refund/history").authenticated()
