@@ -93,6 +93,7 @@ class ReviewIntegrationTests {
         }
         mvc = MockMvcBuilders.webAppContextSetup(context)
                 .addFilters(context.getBean(FilterChainProxy.class))
+                .defaultRequest(CsrfTestSupport.withCsrf())
                 .build();
 
         housingCategory = categories.findById("housing").orElseGet(() ->
@@ -516,6 +517,28 @@ class ReviewIntegrationTests {
                         ))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.content").value("마감이 매우 깔끔합니다.\n\n타건음도 정갈해요."));
+    }
+
+    @Test
+    void rejectsReviewWriteAndUploadWithoutCsrfToken() throws Exception {
+        MockMvc noCsrfMvc = MockMvcBuilders.webAppContextSetup(context)
+                .addFilters(context.getBean(FilterChainProxy.class))
+                .build();
+        User owner = createUser("씨에스알에프");
+        Cookie ownerCookie = authCookie(owner);
+
+        noCsrfMvc.perform(multipart("/api/reviews/images")
+                        .file(new MockMultipartFile("image", "photo.png", "image/png", PNG_BYTES))
+                        .cookie(ownerCookie))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.data.code").value(com.green.keyboard_project.config.SecurityConfig.CSRF_TOKEN_INVALID));
+
+        noCsrfMvc.perform(post("/api/reviews")
+                        .cookie(ownerCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderItemId\":1,\"rating\":5,\"content\":\"토큰 없는 리뷰 요청 테스트\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.data.code").value(com.green.keyboard_project.config.SecurityConfig.CSRF_TOKEN_INVALID));
     }
 
     private String uploadPng(Cookie cookie, String filename) throws Exception {
