@@ -33,7 +33,7 @@ class AuthCookieIntegrationTests {
  @MockitoBean ResendEmailService mail;
  MockMvc mvc;
  @BeforeEach void setup(){
-  mvc=MockMvcBuilders.webAppContextSetup(context).addFilters(context.getBean(FilterChainProxy.class)).build();
+  mvc=MockMvcBuilders.webAppContextSetup(context).addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(CsrfTestSupport.withCsrf()).build();
   given(mail.isConfigured()).willReturn(true);
  }
  void signup(String email) throws Exception {

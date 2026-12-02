@@ -81,7 +81,7 @@ class OrderRefundHistoryIntegrationTests {
     void setUp() {
         // 테스트 픽스처를 저장하기 전에 전용 H2 이름을 확인합니다.
         assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualToIgnoringCase("refund_history_test");
-        mockMvc = MockMvcBuilders.webAppContextSetup(context).addFilters(context.getBean(FilterChainProxy.class)).build();
+        mockMvc = MockMvcBuilders.webAppContextSetup(context).addFilters(context.getBean(FilterChainProxy.class)).defaultRequest(com.green.keyboard_project.CsrfTestSupport.withCsrf()).build();
     }
 
     @Test
