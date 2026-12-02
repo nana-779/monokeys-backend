@@ -71,6 +71,8 @@ public class SecurityConfig {
                                 "/api/payments/orders/{orderNumber}/refund/reconcile").authenticated()
                         .requestMatchers("/api/payments/orders/{orderNumber}/refund/request",
                                 "/api/payments/orders/{orderNumber}/refund/request/**").authenticated()
+                        // 리뷰 작성·수정·삭제·조회 및 이미지 업로드/삭제 API 보호
+                        .requestMatchers("/api/reviews/**").authenticated()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/products/**").permitAll()
                         .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-resources/**").permitAll()
