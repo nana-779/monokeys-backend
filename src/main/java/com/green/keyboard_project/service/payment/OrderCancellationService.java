@@ -48,7 +48,7 @@ public class OrderCancellationService {
     @Transactional(propagation = Propagation.NEVER)
     public Result executeWorkflow(int id, boolean returned) {
         var pending = store.inspectWorkflow(id, returned);
-        // 요청 금액이 남은 결제액보다 작으면 해당 금액만 결제사에 취소 요청
+        // 승인 금액이 결제 잔액보다 작으면 토스에 취소할 금액을 보냅니다. 잔액 전부를 취소할 때는 금액을 생략합니다.
         boolean partial = pending.amount() < pending.target().remaining();
         var request = new OrderCancellationRequest(partial ? OrderCancellationRequest.Mode.PARTIAL : OrderCancellationRequest.Mode.FULL,
                 pending.reason(), partial ? pending.amount() : null, pending.target().remaining(), null);

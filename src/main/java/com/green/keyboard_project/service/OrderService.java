@@ -124,7 +124,7 @@ public class OrderService {
             orderItem.setManualBuild(line.manualBuild());
             orderItem.setAutoBuild(line.autoBuild());
 
-            // 반품 시 주문 당시 금액을 사용하도록 조립 공임을 주문 품목에 복사
+            // 빌드 설정이 나중에 바뀌어도 주문 당시 조립 신청 여부와 공임을 확인할 수 있도록 복사합니다.
             if (line.manualBuild() != null && line.manualBuild().isIncludeAssembly()) {
                 orderItem.setAssemblyFee(line.manualBuild().getAssemblyFee());
             } else if (line.autoBuild() != null && line.autoBuild().isIncludeAssembly()) {

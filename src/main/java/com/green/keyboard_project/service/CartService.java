@@ -441,6 +441,7 @@ public class CartService {
 
         for (OrderItem item : orderItems) {
             if (item == null) continue;
+            // 선택한 완제품 한 대를 취소하면 그 키보드에 사용된 각 부품도 한 대 분량씩 복구합니다.
             int quantity = restoreQuantity.applyAsInt(item);
             if (quantity <= 0) {
                 continue;

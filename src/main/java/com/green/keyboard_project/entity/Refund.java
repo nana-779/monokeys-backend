@@ -31,7 +31,7 @@ public class Refund {
     @Column(name = "amount", nullable = false)
     private int amount;
 
-    // 환불 품목 한 줄에 신청 수량과 해당 수량의 환불액을 저장
+    // 한 번의 환불 요청에서 해당 주문 품목을 몇 개 신청했는지와 그 수량 전체의 환불액을 저장합니다.
     @Embeddable
     @Getter
     @NoArgsConstructor

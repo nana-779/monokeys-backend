@@ -92,7 +92,7 @@ public class OrderCancellationStore {
             workflowTarget(order, payment, type, null);
             available = type;
         } catch (PaymentConfirmationException ignored) {
-            // 주문 상태가 신청 조건을 충족할 때만 신청 유형을 노출합니다.
+            // 주문 상태가 신청 조건을 충족할 때만 신청 유형을 노출
         }
         return view(order, latest, available);
     }
@@ -128,11 +128,13 @@ public class OrderCancellationStore {
         options.forEach(option -> byId.put(option.orderItemId(), option));
         int amount = 0;
         for (Selection choice : choices) {
+            // 한 번 선택한 품목은 목록에서 꺼내므로 같은 품목 번호가 두 번 오면 두 번째 요청 항목을 거절합니다.
             var option = choice == null ? null : byId.remove(choice.orderItemId());
             if (option == null || choice.quantity() < 1 || choice.quantity() > option.quantity())
                 throw invalidWorkflow("환불 가능한 상품과 수량을 확인해 주세요.");
             if (option.assemblyFee() != null && request.returnReason() == ReturnReasonType.CHANGE_OF_MIND)
                 throw invalidWorkflow("조립대행 상품은 불량 또는 오배송인 경우에만 반품할 수 있습니다.");
+            // 주문 당시 단가에 선택 수량을 곱합니다. 조립대행 키보드의 불량·오배송 반품에는 조립비도 포함됩니다.
             int lineAmount = option.amountFor(choice.quantity());
             row.getLines().put(choice.orderItemId(), new Refund.Line(choice.quantity(), lineAmount));
             amount = Math.addExact(amount, lineAmount);
@@ -300,6 +302,7 @@ public class OrderCancellationStore {
         }
         if (options.isEmpty()) available = null;
         if (row == null) return new WorkflowView(null, order.getOrderNumber(), null, null, 0, null, null, null, null, available, options, List.of());
+        // 신청 내역에는 당시 저장한 수량과 금액을 사용하므로 이후 남은 수량이 달라져도 신청 내용은 그대로입니다.
         List<ReturnItem> selected = row.getLines().isEmpty() ? List.of() : items.findByOrder(order).stream()
                 .filter(item -> row.getLines().containsKey(item.getOrderItemId())).map(item -> {
                     var line = row.getLines().get(item.getOrderItemId());
@@ -399,6 +402,8 @@ public class OrderCancellationStore {
             payment.setCancelledAt(canceledAt);
         }
         if (refund.getRequestType() == RequestType.RETURN) {
+            // 일부만 반품하면 나머지 품목의 주문 상태를 유지
+            // 반품 완료 시 재고는 관리자가 검수 후 수동으로 조정
             boolean allItemsReturned = refund.getLines().isEmpty() ? balanceExhausted :
                     refundOptions(order, refunds.findByPayment_PaymentIdOrderByRequestedAtDesc(paymentId)).isEmpty();
             if (allItemsReturned) {
@@ -415,6 +420,7 @@ public class OrderCancellationStore {
                 if (!balanceExhausted) throw conflict("REFUND_STATE_CHANGED", "취소할 품목을 확인해야 합니다.");
                 cartService.restoreStockForOrderItems(orderedItems);
             } else {
+                // 이번 취소에 포함된 품목만 재고를 복구합니다. 함께 산 다른 품목의 복구 수량은 0입니다.
                 Map<Integer, Integer> quantities = new HashMap<>();
                 refund.getLines().forEach((id, line) -> quantities.put(id, line.getQuantity()));
                 cartService.restoreStockForOrderItems(orderedItems, item -> quantities.getOrDefault(item.getOrderItemId(), 0));

@@ -21,6 +21,7 @@ public class AdminOrderService {
     private final JdbcTemplate jdbc;
 
     // 관리자 주문 조회
+    // 배송 목록에는 주문 수량에서 승인·완료된 배송 전 취소 수량을 뺀 수량을 표시합니다.
     public List<AdminOrder> getAdminOrders() {
         return jdbc.query("""
                 SELECT o.order_id, o.order_number, p.paid_at, p.paid_amount, o.order_status, p.payment_status,

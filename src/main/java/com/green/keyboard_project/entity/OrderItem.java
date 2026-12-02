@@ -36,7 +36,7 @@ public class OrderItem {
     @JoinColumn(name = "auto_build_id", nullable = true)
     private AutoBuild autoBuild;
 
-    // 조립대행 미신청은 NULL, 무료 조립대행은 0원으로 구분
+    // 주문 당시의 대당 조립비입니다. null은 조립 미신청, 0원은 무료 조립이므로 반품 사유를 판별할 때 구분합니다.
     @Column(name = "assembly_fee")
     private Integer assemblyFee;
 
