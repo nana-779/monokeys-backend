@@ -176,4 +176,30 @@ class AuthCookieIntegrationTests {
   assertThat(tokens.rotate(oldHash,"a".repeat(64),expiresAt)).isEqualTo(1);
   assertThat(tokens.rotate(oldHash,"b".repeat(64),expiresAt)).isZero();
  }
+ @Test void signupIsRejectedWhenAlreadyLoggedIn()throws Exception{
+  // 로그인한 상태로 가입 API를 부르면 컨트롤러에 가기 전에 보안 설정에서 403으로 막혀야 함
+  String email="logged-in@example.com";signup(email);var cookies=login(email);
+  String newEmail="second-account@example.com";
+  String token=issueSignupToken(newEmail);
+  mvc.perform(post("/api/users/signup").cookie(cookies).contentType("application/json").content(signupBody(newEmail,token)))
+   .andExpect(status().isForbidden()).andExpect(jsonPath("$.message").value("접근 권한이 없습니다."));
+  // 인증 토큰이 유효해도 새 계정은 만들어지지 않아야 함
+  assertThat(users.findByEmail(newEmail)).isEmpty();
+ }
+ @Test void signupIgnoresInvalidAccessTokenCookie()throws Exception{
+  // 위조·만료된 Access Token 쿠키는 로그인으로 보지 않으므로 가입이 정상 진행되어야 함
+  String email="invalid-cookie@example.com";
+  String token=issueSignupToken(email);
+  mvc.perform(post("/api/users/signup").cookie(new Cookie("access_token","invalid.token.value"))
+    .contentType("application/json").content(signupBody(email,token)))
+   .andExpect(status().isCreated());
+ }
+ private String signupBody(String email,String verificationToken){
+  return """
+   {"email":"%s","password":"Keyboard123","name":"테스트 회원","phoneNumber":"01012345678",
+    "verificationToken":"%s",
+    "defaultAddress":{"zonecode":"04524","roadAddress":"서울 세종대로","detailAddress":"101호"},
+    "termsConsent":{"serviceTerms":true,"privacyPolicy":true}}
+   """.formatted(email, verificationToken);
+ }
 }
