@@ -20,13 +20,14 @@ import java.util.List;
 public interface ProductRepository extends JpaRepository<Product, Integer>, JpaSpecificationExecutor<Product> {
 
     interface StockRequirement {
+        int getOrderItemId();
         Integer getProductId();
         int getQuantity();
     }
 
     // 상품 엔티티를 미리 로드하지 않아 이후 잠금 조회에서 최신 상태를 읽습니다.
     @Query("""
-            select coalesce(p.productId, mp.productId, ap.productId) as productId, item.quantity as quantity
+            select item.orderItemId as orderItemId, coalesce(p.productId, mp.productId, ap.productId) as productId, item.quantity as quantity
             from OrderItem item
             left join item.product p
             left join ManualBuildItem manualPart on item.product is null and manualPart.manualBuild = item.manualBuild

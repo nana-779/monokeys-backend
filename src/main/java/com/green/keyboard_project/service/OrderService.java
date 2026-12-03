@@ -146,6 +146,13 @@ public class OrderService {
             orderItem.setProduct(line.product());
             orderItem.setManualBuild(line.manualBuild());
             orderItem.setAutoBuild(line.autoBuild());
+
+            // 빌드 설정이 나중에 바뀌어도 주문 당시 조립 신청 여부와 공임을 확인할 수 있도록 복사합니다.
+            if (line.manualBuild() != null && line.manualBuild().isIncludeAssembly()) {
+                orderItem.setAssemblyFee(line.manualBuild().getAssemblyFee());
+            } else if (line.autoBuild() != null && line.autoBuild().isIncludeAssembly()) {
+                orderItem.setAssemblyFee(line.autoBuild().getAssemblyFee());
+            }
             orderItem.setCustomDesignData(line.customDesignData());
             orderItem.setProductNameSnapshot(line.itemNameSnapshot());
             orderItem.setOrderedPrice(line.unitPrice());
@@ -188,9 +195,7 @@ public class OrderService {
         return toOrderResponse(savedOrder, itemsToSave);
     }
 
-    /**
-     * 전체 주문 목록 최신 등록순 조회
-     */
+    // 전체 주문 목록 최신 등록순 조회
     @Transactional(readOnly = true)
     public List<OrderResponse> getAllOrders() {
         List<Order> orders = orderRepository.findAllByOrderByCreatedAtDesc();
@@ -217,6 +222,7 @@ public class OrderService {
         return responses;
     }
 
+    // 사용자의 수령 확인
     @Transactional
     public void confirmMyDelivery(Integer userId, String orderNumber) {
         if (userId == null) throw new UnauthenticatedException("로그인이 필요합니다.");
@@ -259,13 +265,13 @@ public class OrderService {
             throw new InvalidStateException("수령 확인을 완료한 주문만 구매 확정할 수 있습니다.");
         }
 
-        boolean hasActiveOrCompletedRefund = refundRepository
+        boolean hasActiveRefund = refundRepository
                 .findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId())
                 .stream()
                 .map(Refund::getStatus)
                 .anyMatch(OrderService::isBlockingRefundStatus);
-        if (hasActiveOrCompletedRefund) {
-            throw new InvalidStateException("취소 또는 반품 처리 중이거나 환불 완료된 주문은 구매 확정할 수 없습니다.");
+        if (hasActiveRefund) {
+            throw new InvalidStateException("취소 또는 반품 처리 중인 주문은 구매 확정할 수 없습니다.");
         }
 
         order.setOrderStatus(Order.OrderStatusType.CONFIRMED);
@@ -274,8 +280,7 @@ public class OrderService {
     private static boolean isBlockingRefundStatus(Refund.RefundStatusType status) {
         return status == Refund.RefundStatusType.REQUESTED
                 || status == Refund.RefundStatusType.PENDING_APPROVAL
-                || status == Refund.RefundStatusType.AWAITING_RETURN
-                || status == Refund.RefundStatusType.COMPLETED;
+                || status == Refund.RefundStatusType.AWAITING_RETURN;
     }
 
     @Scheduled(fixedDelay = 10, timeUnit = TimeUnit.MINUTES)
@@ -320,7 +325,7 @@ public class OrderService {
         return readMyOrders(userId, null);
     }
 
-    /** 타인 주문과 존재하지 않는 주문에 같은 오류를 반환합니다. */
+    // 타인 주문과 존재하지 않는 주문에 같은 오류를 반환합니다.
     @Transactional(readOnly = true)
     public MyOrderDetail getMyOrder(Integer userId, String orderNumber) {
         var summary = readMyOrders(userId, orderNumber).stream().findFirst()
@@ -385,9 +390,7 @@ public class OrderService {
                 .toList();
     }
 
-    /**
-     * 주문 단건 조회 (주문 ID 기준)
-     */
+    // 주문 단건 조회 (주문 ID 기준)
     @Transactional(readOnly = true)
     public OrderResponse getOrderById(Integer userId, int orderId) {
         if (userId == null) {
@@ -403,9 +406,7 @@ public class OrderService {
         return toOrderResponse(order, items);
     }
 
-    /**
-     * 주문 단건 조회 (주문번호 기준)
-     */
+    // 주문 단건 조회 (주문번호 기준)
     @Transactional(readOnly = true)
     public OrderResponse getOrderByOrderNumber(Integer userId, String orderNumber) {
         if (userId == null) {
