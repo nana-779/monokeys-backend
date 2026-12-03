@@ -65,7 +65,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/login", "/api/auth/logout", "/api/auth/refresh").permitAll()
                         // 로그인 전에도 CSRF 토큰을 받아야 로그인·회원가입 POST를 보낼 수 있음
                         .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()
-                        .requestMatchers("/api/users/signup", "/api/auth/check-email").permitAll()
+                        // 회원가입은 로그인하지 않은 사용자만 요청할 수 있습니다. (로그인 상태면 403)
+                        .requestMatchers("/api/users/signup").anonymous()
+                        .requestMatchers("/api/auth/check-email").permitAll()
                         // 신규 회원이 로그인 전에 인증번호를 발급하고 검증할 수 있습니다.
                         .requestMatchers(HttpMethod.POST, "/api/auth/email/send", "/api/auth/email/verify").permitAll()
                         .requestMatchers("/api/auth/me").authenticated()
