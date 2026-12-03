@@ -1,5 +1,6 @@
 package com.green.keyboard_project.service;
 
+import com.green.keyboard_project.config.CacheConfig;
 import com.green.keyboard_project.dto.CreateProductRequest;
 import com.green.keyboard_project.dto.ProductResponse;
 import com.green.keyboard_project.dto.product.ProductListResponseDto;
@@ -19,6 +20,7 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -49,10 +51,19 @@ public class ProductService {
 
     // ==================== [스토어프론트 조회 API - feature/products] ====================
 
+    @Cacheable(
+            cacheNames = CacheConfig.PRODUCT_LISTS_CACHE,
+            key = "T(com.green.keyboard_project.service.ProductService).listCacheKey(#category, #subcategory, null, null, #page, #size)"
+    )
     public ProductListResponseDto getProducts(String category, String subcategory, int page, int size) {
         return getProducts(category, subcategory, null, null, page, size);
     }
 
+    @Cacheable(
+            cacheNames = CacheConfig.PRODUCT_LISTS_CACHE,
+            key = "T(com.green.keyboard_project.service.ProductService).listCacheKey(#category, #subcategory, #keyword, #sort, #page, #size)",
+            condition = "#keyword == null || #keyword.isBlank()"
+    )
     public ProductListResponseDto getProducts(
             String category,
             String subcategory,
@@ -114,6 +125,26 @@ public class ProductService {
                 .build();
     }
 
+    public static String listCacheKey(
+            String category,
+            String subcategory,
+            String keyword,
+            String sort,
+            int page,
+            int size
+    ) {
+        String normCat = category == null || category.isBlank() ? "all" : category.trim().toLowerCase();
+        if ("keyboards".equals(normCat)) normCat = "pcb";
+        String normSub = subcategory == null || subcategory.isBlank() ? "" : subcategory.trim().toLowerCase();
+        if ("housing-abs".equals(normSub)) normSub = "housing-plastic";
+        String normKey = keyword == null ? "" : keyword.trim();
+        String normSort = sort == null || sort.isBlank() ? "default" : sort.trim().toLowerCase();
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        return normCat + "|" + normSub + "|" + normKey + "|" + normSort + "|" + safePage + "|" + safeSize;
+    }
+
+    @Cacheable(cacheNames = CacheConfig.PRODUCT_DETAILS_CACHE, key = "#productId")
     public ProductResponseDto getProductById(int productId) {
         Product product = productRepository.findActiveDetailById(productId)
                 .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다. (ID: " + productId + ")"));

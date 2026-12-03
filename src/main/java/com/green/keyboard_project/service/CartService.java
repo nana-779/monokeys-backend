@@ -49,6 +49,7 @@ public class CartService {
     private final ManualBuildItemRepository manualBuildItemRepository;
     private final AutoBuildItemRepository autoBuildItemRepository;
     private final OrderItemRepository orderItemRepository;
+    private final CatalogCacheEvictor catalogCacheEvictor;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -396,6 +397,7 @@ public class CartService {
         if (lines == null || lines.isEmpty()) {
             return;
         }
+        Set<Integer> affectedProductIds = new HashSet<>();
         for (CartOrderLine line : lines) {
             if (line.quantity() <= 0 || line.stockTargets() == null) {
                 continue;
@@ -411,7 +413,11 @@ public class CartService {
                     );
                 }
                 target.setStockQuantity(target.getStockQuantity() - line.quantity());
+                affectedProductIds.add(target.getProductId());
             }
+        }
+        if (!affectedProductIds.isEmpty()) {
+            catalogCacheEvictor.evictProductsAfterCommit(affectedProductIds);
         }
     }
 
@@ -444,8 +450,14 @@ public class CartService {
     // 차감과 같은 계산을 사용합니다. 배송 전 확정 취소인지와 중복 여부는 환불 트랜잭션에서 확인합니다.
     @Transactional(propagation = Propagation.MANDATORY)
     public void restoreStockForOrder(int orderId) {
-        lockOrderStock(orderId).forEach((product, quantity) ->
+        Map<Product, Integer> stock = lockOrderStock(orderId);
+        stock.forEach((product, quantity) ->
                 product.setStockQuantity(Math.addExact(product.getStockQuantity(), quantity)));
+        if (!stock.isEmpty()) {
+            catalogCacheEvictor.evictProductsAfterCommit(
+                    stock.keySet().stream().map(Product::getProductId).toList()
+            );
+        }
     }
 
     /**

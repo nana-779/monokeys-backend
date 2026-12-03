@@ -75,6 +75,7 @@ public class OrderService {
     private final AutoBuildItemRepository autoBuildItemRepository;
     private final CartService cartService;
     private final PlatformTransactionManager transactionManager;
+    private final CatalogCacheEvictor catalogCacheEvictor;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -561,6 +562,9 @@ public class OrderService {
         }
         logUncommittedApproval(orderNumber, approval.status());
         stock.forEach((product, quantity) -> product.setStockQuantity(product.getStockQuantity() - quantity));
+        catalogCacheEvictor.evictProductsAfterCommit(
+                stock.keySet().stream().map(Product::getProductId).toList()
+        );
 
         Payment payment = new Payment();
         payment.setOrder(order);

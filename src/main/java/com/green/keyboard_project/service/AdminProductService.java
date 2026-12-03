@@ -26,6 +26,7 @@ public class AdminProductService {
     private final CategoryRepository categoryRepository;
     private final ProductSpecRepository productSpecRepository;
     private final ProductImageRepository productImageRepository;
+    private final CatalogCacheEvictor catalogCacheEvictor;
 
     // 관리자 상품 등록
     @Transactional
@@ -59,6 +60,7 @@ public class AdminProductService {
 
         productSpecRepository.save(productSpec);
         syncPrimaryProductImage(savedProduct, imageUrl);
+        catalogCacheEvictor.evictProductAfterCommit(savedProduct.getProductId());
 
         return ProductResponse.from(savedProduct, productSpec);
     }
@@ -96,6 +98,7 @@ public class AdminProductService {
         product.setDeleted(true);
         product.setDeletedAt(now);
         product.setUpdatedAt(now);
+        catalogCacheEvictor.evictProductAfterCommit(productId);
     }
 
     // 관리자 상품 수정
@@ -141,6 +144,7 @@ public class AdminProductService {
         }
 
         ProductSpec savedSpec = productSpecRepository.save(spec);
+        catalogCacheEvictor.evictProductAfterCommit(productId);
         return ProductResponse.from(product, savedSpec);
     }
 
