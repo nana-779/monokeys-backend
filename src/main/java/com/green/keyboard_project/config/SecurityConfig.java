@@ -82,6 +82,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/orders/me", "/api/orders/me/{orderNumber}").authenticated()
                         // 장바구니 및 커스텀 키캡 업로드/삭제 API 보호
                         .requestMatchers("/api/cart/**", "/api/custom-keycaps/**").authenticated()
+                        // 찜 전용 경로의 회원 인증을 요구하고 기존 CSRF 검사를 그대로 적용한다.
+                        .requestMatchers("/api/wishlist", "/api/wishlist/**").authenticated()
                         // 결제 승인 및 실패/취소 통지 API 보호
                         .requestMatchers(HttpMethod.POST, "/api/payments/complete",
                                 "/api/payments/complete/recover", "/api/payments/fail").authenticated()
