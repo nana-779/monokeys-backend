@@ -92,13 +92,15 @@ public class KakaoAuthController {
         if (!kakaoProperties.isLoginConfigured()) {
             return redirect(frontendWithError(ERROR_UNAVAILABLE), expiredState);
         }
-        if (error != null) {
-            log.info("카카오 로그인 취소 또는 실패: {}", error);
-            return redirect(frontendWithError(KakaoLoginException.FAILED), expiredState);
-        }
         // 시작할 때 쿠키에 저장한 state와 돌아온 state가 다르면 위조된 요청으로 보고 거절 (로그인 CSRF 방지)
+        // error보다 먼저 확인해서, 우리 사이트에서 시작하지 않은 요청의 값은 로그에 남기지 않음
         if (!sameState(savedState, state)) {
             log.warn("카카오 로그인 state 불일치");
+            return redirect(frontendWithError(KakaoLoginException.FAILED), expiredState);
+        }
+        if (error != null) {
+            // 주소로 들어온 값이라 줄바꿈 등을 지우고 길이를 제한해 기록 (로그에 가짜 줄을 끼워 넣는 것 방지)
+            log.info("카카오 로그인 취소 또는 실패: {}", forLog(error));
             return redirect(frontendWithError(KakaoLoginException.FAILED), expiredState);
         }
         if (code == null || code.isBlank()) {
@@ -123,6 +125,13 @@ public class KakaoAuthController {
         return MessageDigest.isEqual(saved.getBytes(StandardCharsets.UTF_8), received.getBytes(StandardCharsets.UTF_8));
     }
 
+    // 외부에서 들어온 값을 로그에 남길 때: 영문·숫자·_·- 이외의 문자를 지우고 50자로 자름
+    // (카카오 오류 코드는 access_denied처럼 이 문자들로만 이루어짐)
+    private static String forLog(String value) {
+        String cleaned = value.replaceAll("[^A-Za-z0-9_-]", "");
+        return cleaned.length() > 50 ? cleaned.substring(0, 50) : cleaned;
+    }
+
     // 다른 사람이 맞힐 수 없는 무작위 값 (32바이트 → URL에 넣을 수 있는 문자열)
     private static String newState() {
         byte[] bytes = new byte[32];
@@ -131,12 +140,13 @@ public class KakaoAuthController {
     }
 
     private URI frontendHome() {
-        return UriComponentsBuilder.fromUriString(frontendOrigin).path("/").build().toUri();
+        // replacePath: 설정한 주소 끝에 /가 붙어 있어도 //가 되지 않게 경로를 "/"로 바꿔 끼움
+        return UriComponentsBuilder.fromUriString(frontendOrigin).replacePath("/").build().toUri();
     }
 
     private URI frontendWithError(String errorCode) {
         return UriComponentsBuilder.fromUriString(frontendOrigin)
-                .path("/")
+                .replacePath("/")
                 .queryParam("login_error", errorCode)
                 .build()
                 .toUri();
