@@ -183,6 +183,19 @@ class KakaoLoginIntegrationTests {
         assertThat(socialAccounts.count()).isZero();
     }
 
+    @Test
+    void unverifiedKakaoEmailIsNotSignedUp() throws Exception {
+        given(kakaoClient.fetchUser("unverified-code"))
+                .willReturn(new KakaoUser("4099999999", "someone-else@example.com", false, "미인증"));
+
+        MockHttpServletResponse res = kakaoLogin("unverified-code");
+
+        assertThat(res.getRedirectedUrl()).isEqualTo(FRONTEND + "?login_error=kakao_failed");
+        assertThat(authCookies(res)).isEmpty();
+        assertThat(users.findByEmail("someone-else@example.com")).isEmpty();
+        assertThat(socialAccounts.count()).isZero();
+    }
+
     // ===== 콜백: 거절 =====
 
     @Test

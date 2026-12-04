@@ -89,7 +89,9 @@ public class KakaoClient {
         String id = body.path("id").asText("");
         JsonNode account = body.path("kakao_account");
         String email = account.path("email").asText("");
-        boolean emailVerified = account.path("is_email_verified").asBoolean(false);
+        // 유효(is_email_valid: 다른 계정으로 넘어가 만료되지 않음)하고 인증된(is_email_verified) 이메일만 인정
+        boolean emailVerified = account.path("is_email_valid").asBoolean(false)
+                && account.path("is_email_verified").asBoolean(false);
         String nickname = account.path("profile").path("nickname").asText("");
 
         if (id.isBlank()) throw new KakaoLoginException("카카오 회원 정보에 회원번호 없음");

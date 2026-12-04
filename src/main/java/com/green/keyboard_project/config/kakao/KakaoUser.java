@@ -4,7 +4,7 @@ package com.green.keyboard_project.config.kakao;
 public record KakaoUser(
         String id,              // 카카오 회원번호 (social_account.provider_user_id에 저장)
         String email,           // 카카오 계정 이메일 (필수 동의)
-        boolean emailVerified,  // 카카오가 인증을 마친 이메일인지
+        boolean emailVerified,  // 카카오가 인증을 마친 유효한 이메일인지 (is_email_valid && is_email_verified)
         String nickname         // 닉네임 (users.name에 저장)
 ) {
 }

@@ -74,6 +74,12 @@ public class KakaoAuthService {
         if (email == null || email.isBlank() || email.length() > EMAIL_MAX_LENGTH) {
             throw new KakaoLoginException("카카오 이메일 없음 또는 길이 초과");
         }
+        // 인증되지 않았거나 유효하지 않은 이메일은 저장하지 않음
+        // (남의 이메일을 먼저 차지해 실제 주인의 이메일 가입을 막는 이메일 선점 방지)
+        // 이미 가입한 카카오 회원은 회원번호로 찾으므로 재로그인에는 영향 없음
+        if (!kakaoUser.emailVerified()) {
+            throw new KakaoLoginException("카카오 이메일 미인증 또는 유효하지 않음");
+        }
         // 같은 이메일로 일반 가입한 회원이 있으면 막음 (자동 연결은 남의 이메일로 계정을 가로챌 위험이 있어 하지 않음)
         // 탈퇴 회원은 이메일이 바뀌어 있어서 여기에 걸리지 않음
         if (userRepository.existsByEmail(email)) {
