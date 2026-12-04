@@ -18,7 +18,14 @@ import java.util.Collection;
 @RequiredArgsConstructor
 public class CatalogCacheEvictor {
 
+    private static final Object TX_PENDING_EVICTION_KEY = new Object();
+
     private final CacheManager cacheManager;
+
+    public static boolean hasPendingTransactionEviction() {
+        return TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.hasResource(TX_PENDING_EVICTION_KEY);
+    }
 
     public void evictProductsAfterCommit(Collection<Integer> productIds) {
         ListCopy ids = ListCopy.of(productIds);
@@ -67,17 +74,27 @@ public class CatalogCacheEvictor {
     }
 
     private void runAfterCommit(Runnable action) {
-        // 같은 트랜잭션 내 read-your-own-writes와 롤백 안전성을 위해 즉시 비우고,
-        // 커밋 전 동시 조회가 구 데이터를 다시 채우는 것을 막기 위해 커밋 직후 한 번 더 비웁니다.
-        action.run();
+        // 활성 트랜잭션 중에는 공유 캐시를 미리 비우지 않아 롤백 시 캐시 증발을 막고,
+        // 같은 트랜잭션 내부의 재조회는 캐시를 우회해 변경 사항(read-your-own-writes)을 읽도록 표시한 뒤
+        // 커밋이 확정된 직후(afterCommit)에만 공유 캐시를 비웁니다.
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            if (!TransactionSynchronizationManager.hasResource(TX_PENDING_EVICTION_KEY)) {
+                TransactionSynchronizationManager.bindResource(TX_PENDING_EVICTION_KEY, Boolean.TRUE);
+            }
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
                     action.run();
                 }
+
+                @Override
+                public void afterCompletion(int status) {
+                    TransactionSynchronizationManager.unbindResourceIfPossible(TX_PENDING_EVICTION_KEY);
+                }
             });
+            return;
         }
+        action.run();
     }
 
     private record ListCopy(java.util.List<Integer> values) {

@@ -68,6 +68,6 @@ public class CategoryService {
                     .build());
         }
 
-        return result;
+        return Collections.unmodifiableList(result);
     }
 }

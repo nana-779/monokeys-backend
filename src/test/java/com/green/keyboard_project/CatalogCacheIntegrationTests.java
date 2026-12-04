@@ -77,6 +77,10 @@ class CatalogCacheIntegrationTests {
         assertThat(secondCategories).hasSameSizeAs(firstCategories);
         assertThat(missesAfterFirstCat).isEqualTo(1L);
         assertThat(hitsAfterSecondCat).isEqualTo(1L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> firstCategories.add(firstCategories.get(0)))
+                .isInstanceOf(UnsupportedOperationException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> firstCategories.get(0).getSubcategories().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
 
         CreateProductRequest createReq = new CreateProductRequest();
         createReq.setCategoryId(housingSub.getCategoryId());
@@ -95,6 +99,10 @@ class CatalogCacheIntegrationTests {
         assertThat(detail1.getBasePrice()).isEqualTo(180_000);
         assertThat(detail2.getBasePrice()).isEqualTo(180_000);
         assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount()).isEqualTo(1L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> detail1.getSupportPins().add(5))
+                .isInstanceOf(UnsupportedOperationException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> detail1.getGalleryImages().add("tamper.png"))
+                .isInstanceOf(UnsupportedOperationException.class);
 
         // 일반 목록 조회 3회 -> 두 번째("default")·세 번째(미지원 sort 폴백) 호출 모두 동일 캐시 히트
         var list1 = productService.getProducts("housing", null, null, null, 0, 16);
@@ -105,6 +113,8 @@ class CatalogCacheIntegrationTests {
         assertThat(list3.getContent()).hasSize(1);
         long hitsAfterList = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
         assertThat(hitsAfterList).isEqualTo(2L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> list1.getContent().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
 
         // 공백·대소문자·별칭이 섞인 입력도 캐시 키와 실제 DB 조회 모두 동일하게 정규화된다
         assertThat(ProductService.listCacheKey(" keyboards ", " housing-abs ", null, " PRICE_ASC ", 0, 16))
@@ -121,6 +131,19 @@ class CatalogCacheIntegrationTests {
         assertThat(searchRes.getContent()).hasSize(1);
         assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount()).isEqualTo(missesBeforeSearch);
 
+        // 존재하지 않는 카테고리(0건 결과)나 과도한 페이지 번호는 캐시를 점유하지 않는다
+        long missesBeforeFlood = stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount();
+        long hitsBeforeFlood = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
+        var unknownCatFirst = productService.getProducts("nonexistent-cat-1", null, null, null, 0, 16);
+        var unknownCatSecond = productService.getProducts("nonexistent-cat-1", null, null, null, 0, 16);
+        var excessivePageRes = productService.getProducts("housing", null, null, null, 21, 16);
+        assertThat(unknownCatFirst.getContent()).isEmpty();
+        assertThat(unknownCatSecond.getContent()).isEmpty();
+        assertThat(excessivePageRes.getContent()).isEmpty();
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount()).isEqualTo(hitsBeforeFlood);
+        // page=21은 condition에서 제외되어 missCount가 증가하지 않고, 0건 카테고리는 unless로 저장되지 않는다
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount()).isEqualTo(missesBeforeFlood + 2L);
+
         // 관리자 수정 시 상세·목록 캐시가 즉시 무효화되어 최신 가격/이름이 조회된다
         UpdateProductRequest updateReq = new UpdateProductRequest();
         updateReq.setName("캐시 검증 알루미늄 V2");
@@ -130,6 +153,36 @@ class CatalogCacheIntegrationTests {
         var detailAfterUpdate = productService.getProductById(productId);
         assertThat(detailAfterUpdate.getName()).isEqualTo("캐시 검증 알루미늄 V2");
         assertThat(detailAfterUpdate.getBasePrice()).isEqualTo(195_000);
+
+        // 활성 트랜잭션 안에서는 캐시를 우회해 변경 직후 재고(8)를 그대로 읽고(read-your-own-writes),
+        // 트랜잭션이 롤백되면 공유 캐시(10)는 비워지거나 오염되지 않고 그대로 유지된다
+        productService.getProducts("housing", null, null, null, 0, 16);
+        long listHitsBeforeRollback = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
+        long detailHitsBeforeRollback = stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount();
+        transactionTemplate.executeWithoutResult(status -> {
+            Product managed = productRepository.findById(productId).orElseThrow();
+            cartService.deductStockForOrderLines(List.of(new CartOrderLine(
+                    1,
+                    null,
+                    managed,
+                    null,
+                    null,
+                    null,
+                    managed.getName(),
+                    managed.getBasePrice(),
+                    2,
+                    List.of(managed)
+            )));
+            assertThat(productService.getProductById(productId).getStockQuantity()).isEqualTo(8);
+            assertThat(productService.getProducts("housing", null, null, null, 0, 16)
+                    .getContent().get(0).getStockQuantity()).isEqualTo(8);
+            status.setRollbackOnly();
+        });
+        assertThat(productService.getProducts("housing", null, null, null, 0, 16).getContent().get(0).getStockQuantity())
+                .isEqualTo(10);
+        assertThat(productService.getProductById(productId).getStockQuantity()).isEqualTo(10);
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount()).isEqualTo(listHitsBeforeRollback + 1L);
+        assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount()).isEqualTo(detailHitsBeforeRollback + 1L);
 
         // 재고 차감 트랜잭션 커밋 시에도 캐시가 무효화되어 최신 재고 수량이 조회된다
         transactionTemplate.executeWithoutResult(status -> {
