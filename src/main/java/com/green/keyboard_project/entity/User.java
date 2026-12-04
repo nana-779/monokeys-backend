@@ -25,7 +25,7 @@ public class User {
     private String email;
 
     // 소셜 로그인 회원은 비밀번호가 없음 (DB도 NULL 허용)
-    // 소셜 회원 이메일로 일반 로그인을 시도하면 기존 로직대로 "비밀번호 틀림"과 똑같이 처리됨 (BCrypt가 null을 틀림으로 판단)
+    // 소셜 회원 이메일로 일반 로그인을 시도하면 "비밀번호 틀림"과 똑같이 처리됨 (AuthService.login에서 응답 시간까지 맞춤)
     @Column(name = "password", nullable = true, length = 255)
     private String password;
 
