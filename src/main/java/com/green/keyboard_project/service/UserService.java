@@ -171,8 +171,30 @@ public class UserService {
     public UserResponse updateProfile(int userId, ProfileUpdateRequest request) {
         User user = users.findById(userId).orElseThrow(UserService::inactive);
         if (user.isDeleted()) { throw inactive(); }
-        Address address = addresses.findByUser_UserIdAndIsDefaultTrue(userId)
-            .orElseThrow(() -> new ResourceNotFoundException("기본 배송지를 찾을 수 없습니다."));
+        Address address = addresses.findByUser_UserIdAndIsDefaultTrue(userId).orElse(null);
+
+        // 우리 서비스는 회원 주소를 별도로 두지 않고 address 테이블의 기본 배송지(is_default)로 통합 관리합니다.
+        // 카카오 회원은 가입 시 주소를 받지 않아 기본 배송지 데이터가 없으므로,
+        // 회원정보 수정에서 처음 주소를 입력·저장할 때 기본 배송지로 새로 등록합니다. (AUTH-007, 이전엔 404)
+        if (address == null) {
+            LocalDateTime time = now();
+            user.setName(request.name());
+            user.setPhoneNumber(request.phoneNumber());
+            user.setUpdatedAt(time);
+            address = new Address();
+            address.setUser(user);
+            address.setAddressAlias("기본");
+            address.setRecipientName(request.name());
+            address.setRecipientPhone(request.phoneNumber());
+            address.setPostalCode(request.postalCode());
+            address.setRoadAddress(request.address());
+            address.setDetailAddress(request.detailAddress());
+            address.setDefault(true);
+            address.setCreatedAt(time);
+            address.setUpdatedAt(time);
+            addresses.saveAndFlush(address);
+            return UserResponse.from(user, address);
+        }
 
         // 바뀐 값이 없으면 저장하지 않고 수정 일시도 그대로 둡니다.
         boolean changed = !Objects.equals(request.name(), user.getName())

@@ -164,12 +164,19 @@ class UserProfileIntegrationTests {
         assertThat(users.findById(id).orElseThrow().getUpdatedAt()).isEqualTo(oldTime);
     }
 
-    @Test void returnsNotFoundWithoutDefaultAddress() throws Exception {
+    // 기본 배송지 행이 없는 회원(카카오 가입 회원 등)이 저장하면 입력한 주소로 기본 배송지 행을 추가합니다. (AUTH-007, 이전엔 404)
+    @Test void createsDefaultAddressWhenMissing() throws Exception {
         int id = createMember(false);
         loginAs(id);
         controller.perform(patch("/api/users/me").contentType("application/json").content(profileJson("01099998888")))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.success").value(false));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.phoneNumber").value("01099998888"))
+                .andExpect(jsonPath("$.data.roadAddress").value("서울 테헤란로"));
+        var address = addresses.findByUser_UserIdAndIsDefaultTrue(id).orElseThrow();
+        assertThat(address.getPostalCode()).isEqualTo("06236");
+        assertThat(address.getDetailAddress()).isEqualTo("202호");
+        assertThat(address.getRecipientName()).isEqualTo("새 이름");
     }
 
     // ===== 비밀번호 변경 =====
