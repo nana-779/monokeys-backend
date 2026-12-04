@@ -24,7 +24,9 @@ public class User {
     @Column(name = "email", nullable = false, length = 50)
     private String email;
 
-    @Column(name = "password", nullable = false, length = 255)
+    // 소셜 로그인 회원은 비밀번호가 없음 (DB도 NULL 허용)
+    // 소셜 회원 이메일로 일반 로그인을 시도하면 기존 로직대로 "비밀번호 틀림"과 똑같이 처리됨 (BCrypt가 null을 틀림으로 판단)
+    @Column(name = "password", nullable = true, length = 255)
     private String password;
 
     @Column(name = "name", nullable = false, length = 50)
