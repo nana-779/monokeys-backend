@@ -129,6 +129,12 @@ public class UserService {
         if (!passwords.matches(password, user.getPassword())) {
             throw new AuthorizationFailureException("비밀번호가 일치하지 않습니다.");
         }
+        completeWithdrawal(user, auth, accessToken);
+    }
+
+    // 탈퇴 공통 처리: 본인 확인을 마친 회원의 개인정보를 지우고, 토큰을 무효화하고, 장바구니를 비웁니다.
+    // 일반 회원(비밀번호 확인)과 소셜 회원(안내 동의) 탈퇴가 같이 사용합니다. 본인 확인은 호출하는 쪽에서 끝내야 합니다.
+    private void completeWithdrawal(User user, WithdrawalAuth auth, String accessToken) {
         // 32자리 무작위 식별자와 도메인을 합쳐 users.email의 50자 한도를 지킵니다.
         user.setEmail("w-" + UUID.randomUUID().toString().replace("-", "") + "@account.invalid");
         user.setPassword(passwords.encode(UUID.randomUUID().toString()));
@@ -137,7 +143,7 @@ public class UserService {
         user.setDeleted(true);
         user.setDeletedAt(now());
         user.setUpdatedAt(user.getDeletedAt());
-        auth.revokeRefreshTokens(userId);
+        auth.revokeRefreshTokens(user.getUserId());
         auth.blacklistAccessToken(accessToken);
 
         if (cartItemRepository != null) {
