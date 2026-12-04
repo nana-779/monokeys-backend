@@ -562,10 +562,12 @@ public class OrderService {
             }
         }
         logUncommittedApproval(orderNumber, approval.status());
-        stock.forEach((product, quantity) -> product.setStockQuantity(product.getStockQuantity() - quantity));
-        catalogCacheEvictor.evictProductsAfterCommit(
-                stock.keySet().stream().map(Product::getProductId).toList()
-        );
+        if (!stock.isEmpty()) {
+            stock.forEach((product, quantity) -> product.setStockQuantity(product.getStockQuantity() - quantity));
+            catalogCacheEvictor.evictProductsAfterCommit(
+                    stock.keySet().stream().map(Product::getProductId).toList()
+            );
+        }
 
         Payment payment = new Payment();
         payment.setOrder(order);

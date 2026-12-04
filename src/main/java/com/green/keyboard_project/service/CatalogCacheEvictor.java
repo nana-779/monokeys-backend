@@ -22,10 +22,13 @@ public class CatalogCacheEvictor {
 
     public void evictProductsAfterCommit(Collection<Integer> productIds) {
         ListCopy ids = ListCopy.of(productIds);
+        if (ids.values().isEmpty()) {
+            return;
+        }
         runAfterCommit(() -> {
             clearCache(CacheConfig.PRODUCT_LISTS_CACHE);
-            evictByIdsOrClear(CacheConfig.PRODUCT_DETAILS_CACHE, ids);
-            evictByIdsOrClear(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE, ids);
+            evictByIds(CacheConfig.PRODUCT_DETAILS_CACHE, ids);
+            evictByIds(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE, ids);
         });
     }
 
@@ -50,14 +53,10 @@ public class CatalogCacheEvictor {
         });
     }
 
-    private void evictByIdsOrClear(String cacheName, ListCopy ids) {
+    private void evictByIds(String cacheName, ListCopy ids) {
         Cache cache = cacheManager.getCache(cacheName);
         if (cache == null) return;
-        if (ids.values().isEmpty()) {
-            cache.clear();
-        } else {
-            ids.values().forEach(cache::evict);
-        }
+        ids.values().forEach(cache::evict);
     }
 
     private void clearCache(String cacheName) {

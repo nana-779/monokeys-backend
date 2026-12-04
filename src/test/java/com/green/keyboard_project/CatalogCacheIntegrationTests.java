@@ -156,6 +156,34 @@ class CatalogCacheIntegrationTests {
         reviewService.getProductReviews(productId, null, "latest", false, 0, 8);
         assertThat(stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).missCount()).isEqualTo(summaryMissBefore + 2L);
 
+        // 빈 상품 ID 목록으로 evictProductsAfterCommit 호출 시 전체 캐시를 비우지 않고 무시한다
+        productService.getProducts("housing", null, null, null, 0, 16);
+        long listHitsBeforeEmpty = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
+        long detailHitsBeforeEmpty = stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount();
+        long summaryHitsBeforeEmpty = stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).hitCount();
+
+        catalogCacheEvictor.evictProductsAfterCommit(List.of());
+        catalogCacheEvictor.evictProductsAfterCommit(null);
+
+        productService.getProducts("housing", null, null, null, 0, 16);
+        productService.getProductById(productId);
+        reviewService.getProductReviews(productId, null, "latest", false, 0, 8);
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount()).isEqualTo(listHitsBeforeEmpty + 1L);
+        assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount()).isEqualTo(detailHitsBeforeEmpty + 1L);
+        assertThat(stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).hitCount()).isEqualTo(summaryHitsBeforeEmpty + 1L);
+
+        // 전체 캐시 초기화는 전용 메서드인 evictAllProductsAfterCommit()으로만 수행된다
+        long listMissBeforeAll = stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount();
+        long detailMissBeforeAll = stats(CacheConfig.PRODUCT_DETAILS_CACHE).missCount();
+        long summaryMissBeforeAll = stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).missCount();
+        catalogCacheEvictor.evictAllProductsAfterCommit();
+        productService.getProducts("housing", null, null, null, 0, 16);
+        productService.getProductById(productId);
+        reviewService.getProductReviews(productId, null, "latest", false, 0, 8);
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount()).isEqualTo(listMissBeforeAll + 1L);
+        assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).missCount()).isEqualTo(detailMissBeforeAll + 1L);
+        assertThat(stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).missCount()).isEqualTo(summaryMissBeforeAll + 1L);
+
         // 관리자 삭제 시 상세·목록·리뷰 요약 캐시 무효화 검증
         adminProductService.deleteProduct(productId);
         var listAfterDelete = productService.getProducts("housing", null, null, null, 0, 16);
