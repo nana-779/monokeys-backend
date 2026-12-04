@@ -77,6 +77,10 @@ class CatalogCacheIntegrationTests {
         assertThat(secondCategories).hasSameSizeAs(firstCategories);
         assertThat(missesAfterFirstCat).isEqualTo(1L);
         assertThat(hitsAfterSecondCat).isEqualTo(1L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> firstCategories.add(firstCategories.get(0)))
+                .isInstanceOf(UnsupportedOperationException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> firstCategories.get(0).getSubcategories().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
 
         CreateProductRequest createReq = new CreateProductRequest();
         createReq.setCategoryId(housingSub.getCategoryId());
@@ -95,6 +99,10 @@ class CatalogCacheIntegrationTests {
         assertThat(detail1.getBasePrice()).isEqualTo(180_000);
         assertThat(detail2.getBasePrice()).isEqualTo(180_000);
         assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount()).isEqualTo(1L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> detail1.getSupportPins().add(5))
+                .isInstanceOf(UnsupportedOperationException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> detail1.getGalleryImages().add("tamper.png"))
+                .isInstanceOf(UnsupportedOperationException.class);
 
         // 일반 목록 조회 3회 -> 두 번째("default")·세 번째(미지원 sort 폴백) 호출 모두 동일 캐시 히트
         var list1 = productService.getProducts("housing", null, null, null, 0, 16);
@@ -105,6 +113,8 @@ class CatalogCacheIntegrationTests {
         assertThat(list3.getContent()).hasSize(1);
         long hitsAfterList = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
         assertThat(hitsAfterList).isEqualTo(2L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> list1.getContent().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
 
         // 공백·대소문자·별칭이 섞인 입력도 캐시 키와 실제 DB 조회 모두 동일하게 정규화된다
         assertThat(ProductService.listCacheKey(" keyboards ", " housing-abs ", null, " PRICE_ASC ", 0, 16))

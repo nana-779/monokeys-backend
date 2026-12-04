@@ -1,20 +1,17 @@
 package com.green.keyboard_project.dto.product;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-import lombok.Setter;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
+/** 캐시에 저장되는 응답 DTO이므로 세터 없이 불변 리스트 복사본만 보관합니다. */
 @Getter
-@Setter
 @NoArgsConstructor
-@AllArgsConstructor
-@Builder
 public class ProductResponseDto {
     private String id;
     private String name;
@@ -40,23 +37,80 @@ public class ProductResponseDto {
     private Boolean isWireless;
     private Integer pin;
 
-    @Builder.Default
-    private List<Integer> supportPins = new ArrayList<>();
+    private List<Integer> supportPins = List.of();
+    private List<MediaDto> images = List.of();
+    private List<String> galleryImages = List.of();
 
-    @Builder.Default
-    private List<MediaDto> images = new ArrayList<>();
+    @Builder
+    public ProductResponseDto(
+            String id,
+            String name,
+            String slug,
+            int basePrice,
+            String category,
+            String partType,
+            String categoryId,
+            String parentCategoryId,
+            String subCategoryName,
+            String description,
+            int stockQuantity,
+            int shippingFee,
+            String brand,
+            boolean isSoldOut,
+            String status,
+            String layout,
+            String material,
+            String switchType,
+            Boolean isWireless,
+            Integer pin,
+            List<Integer> supportPins,
+            List<MediaDto> images,
+            List<String> galleryImages
+    ) {
+        this.id = id;
+        this.name = name;
+        this.slug = slug;
+        this.basePrice = basePrice;
+        this.category = category;
+        this.partType = partType;
+        this.categoryId = categoryId;
+        this.parentCategoryId = parentCategoryId;
+        this.subCategoryName = subCategoryName;
+        this.description = description;
+        this.stockQuantity = stockQuantity;
+        this.shippingFee = shippingFee;
+        this.brand = brand;
+        this.isSoldOut = isSoldOut;
+        this.status = status;
+        this.layout = layout;
+        this.material = material;
+        this.switchType = switchType;
+        this.isWireless = isWireless;
+        this.pin = pin;
+        this.supportPins = immutableCopy(supportPins);
+        this.images = immutableCopy(images);
+        this.galleryImages = immutableCopy(galleryImages);
+    }
 
-    @Builder.Default
-    private List<String> galleryImages = new ArrayList<>();
+    private static <T> List<T> immutableCopy(List<T> source) {
+        if (source == null || source.isEmpty()) {
+            return List.of();
+        }
+        return Collections.unmodifiableList(new ArrayList<>(source));
+    }
 
     @Getter
-    @Setter
     @NoArgsConstructor
-    @AllArgsConstructor
-    @Builder
     public static class MediaDto {
         private String id;
         private String url;
         private String alt;
+
+        @Builder
+        public MediaDto(String id, String url, String alt) {
+            this.id = id;
+            this.url = url;
+            this.alt = alt;
+        }
     }
 }
