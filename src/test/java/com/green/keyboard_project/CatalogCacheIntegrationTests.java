@@ -96,13 +96,15 @@ class CatalogCacheIntegrationTests {
         assertThat(detail2.getBasePrice()).isEqualTo(180_000);
         assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount()).isEqualTo(1L);
 
-        // 일반 목록 조회 2회 -> 두 번째 호출(동등한 sort="default" 포함)은 캐시 히트
+        // 일반 목록 조회 3회 -> 두 번째("default")·세 번째(미지원 sort 폴백) 호출 모두 동일 캐시 히트
         var list1 = productService.getProducts("housing", null, null, null, 0, 16);
         var list2 = productService.getProducts("housing", null, null, "default", 0, 16);
+        var list3 = productService.getProducts("housing", null, null, "unknown_sort", 0, 16);
         assertThat(list1.getContent()).hasSize(1);
         assertThat(list2.getContent()).hasSize(1);
+        assertThat(list3.getContent()).hasSize(1);
         long hitsAfterList = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
-        assertThat(hitsAfterList).isEqualTo(1L);
+        assertThat(hitsAfterList).isEqualTo(2L);
 
         // 임의 키워드 검색은 캐시 키 폭증을 막기 위해 productLists 캐시에 저장하지 않는다
         long missesBeforeSearch = stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount();

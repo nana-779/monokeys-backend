@@ -85,9 +85,17 @@ class StaticAssetAndCompressionTests {
             String cacheControl = response.headers().firstValue(HttpHeaders.CACHE_CONTROL).orElse("");
             assertThat(cacheControl)
                     .contains("max-age=2592000")
-                    .contains("public")
                     .contains("immutable")
                     .doesNotContain("no-store");
+            if ("custom-keycaps".equals(folder)) {
+                assertThat(cacheControl)
+                        .contains("private")
+                        .doesNotContain("public");
+            } else {
+                assertThat(cacheControl)
+                        .contains("public")
+                        .doesNotContain("private");
+            }
             assertThat(response.body()).isEqualTo(samplePng);
         }
     }

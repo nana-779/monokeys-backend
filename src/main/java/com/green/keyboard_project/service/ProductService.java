@@ -138,7 +138,11 @@ public class ProductService {
         String normSub = subcategory == null || subcategory.isBlank() ? "" : subcategory.trim().toLowerCase();
         if ("housing-abs".equals(normSub)) normSub = "housing-plastic";
         String normKey = keyword == null ? "" : keyword.trim();
-        String normSort = sort == null || sort.isBlank() ? "default" : sort.trim().toLowerCase();
+        String rawSort = sort == null || sort.isBlank() ? "default" : sort.trim().toLowerCase();
+        String normSort = switch (rawSort) {
+            case "price_asc", "price_desc", "latest", "name_asc" -> rawSort;
+            default -> "default";
+        };
         int safePage = Math.max(0, page);
         int safeSize = Math.min(100, Math.max(1, size));
         return normCat + "|" + normSub + "|" + normKey + "|" + normSort + "|" + safePage + "|" + safeSize;
