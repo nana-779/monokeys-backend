@@ -106,6 +106,15 @@ class CatalogCacheIntegrationTests {
         long hitsAfterList = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
         assertThat(hitsAfterList).isEqualTo(2L);
 
+        // 공백·대소문자·별칭이 섞인 입력도 캐시 키와 실제 DB 조회 모두 동일하게 정규화된다
+        assertThat(ProductService.listCacheKey(" keyboards ", " housing-abs ", null, " PRICE_ASC ", 0, 16))
+                .isEqualTo("pcb|housing-plastic||price_asc|0|16");
+        var normalizedFirst = productService.getProducts(" HOUSING ", " HOUSING-ALU ", null, " PRICE_ASC ", 0, 16);
+        var normalizedSecond = productService.getProducts("housing", "housing-alu", null, "price_asc", 0, 16);
+        assertThat(normalizedFirst.getContent()).hasSize(1);
+        assertThat(normalizedSecond.getContent()).hasSize(1);
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount()).isEqualTo(hitsAfterList + 1L);
+
         // 임의 키워드 검색은 캐시 키 폭증을 막기 위해 productLists 캐시에 저장하지 않는다
         long missesBeforeSearch = stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount();
         var searchRes = productService.getProducts(null, null, "캐시 검증", null, 0, 16);
