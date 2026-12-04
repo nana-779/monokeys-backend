@@ -59,12 +59,27 @@ public class AuthService {
             loginAttemptService.recordFailure(email);    // 가입 안 된 이메일도 똑같이 셈
             throw new UnauthenticatedException(LOGIN_FAILED);
         }
-        if (!passwordEncoder.matches(password, user.getPassword()) || user.isDeleted()) {
+        // 소셜 회원(비밀번호 없음)도 가짜 해시로 비교해 없는 이메일과 응답 시간을 맞춤
+        // (null을 그대로 비교하면 계산 없이 바로 끝나서 응답 속도로 소셜 회원 여부가 드러나고, 경고 로그도 매번 남음)
+        String savedPassword = user.getPassword();
+        if (savedPassword == null || savedPassword.isBlank()) {
+            passwordEncoder.matches(password, dummyHash);
+            loginAttemptService.recordFailure(email);
+            throw new UnauthenticatedException(LOGIN_FAILED);
+        }
+        if (!passwordEncoder.matches(password, savedPassword) || user.isDeleted()) {
             loginAttemptService.recordFailure(email);
             throw new UnauthenticatedException(LOGIN_FAILED);
         }
         loginAttemptService.reset(email); // 성공하면 실패 기록 초기화
 
+        return issueTokens(user);
+    }
+
+    // 로그인 성공한 회원에게 토큰 발급 (일반 로그인·카카오 로그인 공통)
+    // 본인 확인(비밀번호 비교, 카카오 인증)은 호출하는 쪽에서 끝낸 뒤에 불러야 함
+    @Transactional
+    public LoginResult issueTokens(User user) {
         String accessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
         String refreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
 
