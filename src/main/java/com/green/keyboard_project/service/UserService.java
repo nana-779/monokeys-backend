@@ -132,6 +132,20 @@ public class UserService {
         completeWithdrawal(user, auth, accessToken);
     }
 
+    // 비밀번호가 없는 회원(카카오 등 소셜 회원) 탈퇴: 비밀번호 대신 안내 동의를 받고 탈퇴합니다. (AUTH-007)
+    // 비밀번호 회원이 이 경로로 비밀번호 확인 없이 탈퇴하지 못하도록 막습니다.
+    @Transactional
+    public void withdrawWithoutPassword(int userId, String accessToken) {
+        User user = users.findByIdForWithdrawal(userId).orElseThrow(UserService::inactive);
+        if (user.isDeleted()) { throw inactive(); }
+        WithdrawalAuth auth = authentication.getIfAvailable();
+        if (auth == null) { throw new InvalidStateException("회원 인증 연동을 사용할 수 없습니다."); }
+        if (auth.isPasswordMember(userId)) {
+            throw new AuthorizationFailureException("비밀번호를 확인한 뒤 탈퇴해 주세요.");
+        }
+        completeWithdrawal(user, auth, accessToken);
+    }
+
     // 탈퇴 공통 처리: 본인 확인을 마친 회원의 개인정보를 지우고, 토큰을 무효화하고, 장바구니를 비웁니다.
     // 일반 회원(비밀번호 확인)과 소셜 회원(안내 동의) 탈퇴가 같이 사용합니다. 본인 확인은 호출하는 쪽에서 끝내야 합니다.
     private void completeWithdrawal(User user, WithdrawalAuth auth, String accessToken) {

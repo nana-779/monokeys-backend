@@ -26,6 +26,7 @@ public class KakaoAuthService {
     private final SocialAccountRepository socialAccountRepository;
     private final UserRepository userRepository;
     private final AuthService authService;
+    private final UserService userService;
 
     @Transactional
     public AuthService.LoginResult login(KakaoUser kakaoUser) {
@@ -44,6 +45,27 @@ public class KakaoAuthService {
 
         // 2) 처음 로그인하는 카카오 계정이면 새로 가입
         return authService.issueTokens(signup(kakaoUser));
+    }
+
+    // 카카오 회원 탈퇴: 우리 쪽 탈퇴 처리와 카카오 연결 정보 삭제를 한 트랜잭션으로 처리
+    // 반환값: 카카오 연결 끊기 요청에 쓸 카카오 회원번호 (연결 정보가 없으면 빈 값)
+    // 카카오 연결 끊기는 외부 요청이라 이 트랜잭션이 끝난 뒤 컨트롤러에서 따로 요청함
+    @Transactional
+    public Optional<String> withdraw(int userId, String accessToken) {
+        // 연결 정보를 지우기 전에 카카오 회원번호를 먼저 꺼내 둠
+        Optional<String> kakaoUserId = socialAccountRepository
+                .findByUser_UserIdAndProvider(userId, SocialAccount.Provider.KAKAO)
+                .map(SocialAccount::getProviderUserId);
+
+        // 비밀번호 회원이면 여기서 거절되고 아래 삭제까지 모두 취소됨
+        userService.withdrawWithoutPassword(userId, accessToken);
+
+        // 회원(users)은 논리삭제지만 카카오 연결 정보는 직접 삭제
+        // - 카카오 회원번호 중복 방지 제약 때문에, 남겨 두면 같은 카카오 계정으로 재가입이 막히거나 탈퇴 회원에 연결됨
+        // - 카카오 회원번호도 개인정보라 탈퇴 시 지움
+        // - 회원 행이 남아 있어 DB의 ON DELETE CASCADE가 동작하지 않으므로 직접 삭제
+        socialAccountRepository.deleteByUser_UserId(userId);
+        return kakaoUserId;
     }
 
     private User signup(KakaoUser kakaoUser) {
