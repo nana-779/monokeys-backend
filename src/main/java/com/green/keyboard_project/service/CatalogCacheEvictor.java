@@ -67,9 +67,8 @@ public class CatalogCacheEvictor {
     }
 
     private void runAfterCommit(Runnable action) {
-        // 같은 트랜잭션 내 read-your-own-writes와 롤백 안전성을 위해 즉시 비우고,
-        // 커밋 전 동시 조회가 구 데이터를 다시 채우는 것을 막기 위해 커밋 직후 한 번 더 비웁니다.
-        action.run();
+        // 트랜잭션이 활성화된 상태라면 실제로 DB 커밋이 확정된 직후(afterCommit)에만 캐시를 비워
+        // 중간 예외·롤백 시 정상 캐시가 불필요하게 증발하는 현상을 방지합니다.
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
@@ -77,7 +76,9 @@ public class CatalogCacheEvictor {
                     action.run();
                 }
             });
+            return;
         }
+        action.run();
     }
 
     private record ListCopy(java.util.List<Integer> values) {

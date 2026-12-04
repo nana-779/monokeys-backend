@@ -144,6 +144,31 @@ class CatalogCacheIntegrationTests {
         assertThat(detailAfterUpdate.getName()).isEqualTo("캐시 검증 알루미늄 V2");
         assertThat(detailAfterUpdate.getBasePrice()).isEqualTo(195_000);
 
+        // 트랜잭션이 롤백되면 DB 변경이 없으므로 기존 정상 캐시가 지워지지 않는다
+        productService.getProducts("housing", null, null, null, 0, 16);
+        long listHitsBeforeRollback = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
+        long detailHitsBeforeRollback = stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount();
+        transactionTemplate.executeWithoutResult(status -> {
+            Product managed = productRepository.findById(productId).orElseThrow();
+            cartService.deductStockForOrderLines(List.of(new CartOrderLine(
+                    1,
+                    null,
+                    managed,
+                    null,
+                    null,
+                    null,
+                    managed.getName(),
+                    managed.getBasePrice(),
+                    2,
+                    List.of(managed)
+            )));
+            status.setRollbackOnly();
+        });
+        assertThat(productService.getProducts("housing", null, null, null, 0, 16).getContent()).hasSize(1);
+        assertThat(productService.getProductById(productId).getStockQuantity()).isEqualTo(10);
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount()).isEqualTo(listHitsBeforeRollback + 1L);
+        assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount()).isEqualTo(detailHitsBeforeRollback + 1L);
+
         // 재고 차감 트랜잭션 커밋 시에도 캐시가 무효화되어 최신 재고 수량이 조회된다
         transactionTemplate.executeWithoutResult(status -> {
             Product managed = productRepository.findById(productId).orElseThrow();
