@@ -154,7 +154,8 @@ class CatalogCacheIntegrationTests {
         assertThat(detailAfterUpdate.getName()).isEqualTo("캐시 검증 알루미늄 V2");
         assertThat(detailAfterUpdate.getBasePrice()).isEqualTo(195_000);
 
-        // 트랜잭션이 롤백되면 DB 변경이 없으므로 기존 정상 캐시가 지워지지 않는다
+        // 활성 트랜잭션 안에서는 캐시를 우회해 변경 직후 재고(8)를 그대로 읽고(read-your-own-writes),
+        // 트랜잭션이 롤백되면 공유 캐시(10)는 비워지거나 오염되지 않고 그대로 유지된다
         productService.getProducts("housing", null, null, null, 0, 16);
         long listHitsBeforeRollback = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
         long detailHitsBeforeRollback = stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount();
@@ -172,9 +173,13 @@ class CatalogCacheIntegrationTests {
                     2,
                     List.of(managed)
             )));
+            assertThat(productService.getProductById(productId).getStockQuantity()).isEqualTo(8);
+            assertThat(productService.getProducts("housing", null, null, null, 0, 16)
+                    .getContent().get(0).getStockQuantity()).isEqualTo(8);
             status.setRollbackOnly();
         });
-        assertThat(productService.getProducts("housing", null, null, null, 0, 16).getContent()).hasSize(1);
+        assertThat(productService.getProducts("housing", null, null, null, 0, 16).getContent().get(0).getStockQuantity())
+                .isEqualTo(10);
         assertThat(productService.getProductById(productId).getStockQuantity()).isEqualTo(10);
         assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount()).isEqualTo(listHitsBeforeRollback + 1L);
         assertThat(stats(CacheConfig.PRODUCT_DETAILS_CACHE).hitCount()).isEqualTo(detailHitsBeforeRollback + 1L);
