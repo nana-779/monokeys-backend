@@ -42,12 +42,7 @@ public class AdminOrderService {
                 LEFT JOIN manual_build_item m ON m.manual_build_id = i.manual_build_id
                 LEFT JOIN auto_build_item a ON a.auto_build_id = i.auto_build_id
                 LEFT JOIN product part ON part.product_id = COALESCE(m.product_id, a.product_id)
-                ORDER BY CASE
-                    WHEN o.order_status = 'CANCELLED' OR p.payment_status = 'CANCELLED' THEN 4
-                    WHEN d.delivery_status = 'PREPARING' THEN 1
-                    WHEN d.delivery_status = 'SHIPPING' THEN 2
-                    WHEN d.delivery_status = 'DELIVERED' THEN 3
-                    ELSE 5 END, o.created_at DESC, o.order_id DESC, i.order_item_id, m.manual_item_id, a.auto_item_id
+                ORDER BY o.created_at DESC, o.order_id DESC, i.order_item_id, m.manual_item_id, a.auto_item_id
                 """, rs -> {
             List<AdminOrder> orders = new ArrayList<>();
             AdminOrder order = null;
