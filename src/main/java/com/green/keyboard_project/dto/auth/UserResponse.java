@@ -12,7 +12,10 @@ public record UserResponse(
         String phoneNumber,
         String postalCode,
         String roadAddress,
-        String detailAddress) {
+        String detailAddress,
+        // 비밀번호로 로그인하는 회원인지 (카카오 회원은 false)
+        // 프론트가 비밀번호 변경 메뉴를 숨기고, 탈퇴 시 비밀번호 대신 안내 동의를 받을 때 사용
+        boolean hasPassword) {
 
     public static UserResponse from(User user) {
         return from(user, null);
@@ -27,7 +30,8 @@ public record UserResponse(
                 user.getPhoneNumber(),
                 defaultAddress != null ? defaultAddress.getPostalCode() : null,
                 defaultAddress != null ? defaultAddress.getRoadAddress() : null,
-                defaultAddress != null ? defaultAddress.getDetailAddress() : null
+                defaultAddress != null ? defaultAddress.getDetailAddress() : null,
+                user.getPassword() != null && !user.getPassword().isBlank()
         );
     }
 }
