@@ -65,6 +65,13 @@ public class AuthService {
         }
         loginAttemptService.reset(email); // 성공하면 실패 기록 초기화
 
+        return issueTokens(user);
+    }
+
+    // 로그인 성공한 회원에게 토큰 발급 (일반 로그인·카카오 로그인 공통)
+    // 본인 확인(비밀번호 비교, 카카오 인증)은 호출하는 쪽에서 끝낸 뒤에 불러야 함
+    @Transactional
+    public LoginResult issueTokens(User user) {
         String accessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
         String refreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
 
