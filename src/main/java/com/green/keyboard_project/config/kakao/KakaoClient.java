@@ -21,6 +21,7 @@ public class KakaoClient {
 
     private static final String TOKEN_URL = "https://kauth.kakao.com/oauth/token";
     private static final String USER_INFO_URL = "https://kapi.kakao.com/v2/user/me";
+    private static final String UNLINK_URL = "https://kapi.kakao.com/v1/user/unlink";
 
     private final KakaoProperties properties;
     private final RestClient http;
@@ -93,6 +94,26 @@ public class KakaoClient {
 
         if (id.isBlank()) throw new KakaoLoginException("카카오 회원 정보에 회원번호 없음");
         return new KakaoUser(id, email, emailVerified, nickname);
+    }
+
+    // 탈퇴 시 카카오 연결 끊기: 카카오 쪽 동의 기록을 지워 "연결된 서비스"에서 우리 서비스가 사라지게 함
+    // 사용자 카카오 토큰을 저장하지 않으므로, 어드민 키 + 카카오 회원번호로 서버에서 요청
+    public void unlink(String kakaoUserId) {
+        String adminKey = properties.adminKey();
+        if (adminKey == null || adminKey.isBlank()) {
+            throw new KakaoLoginException("카카오 어드민 키 없음");
+        }
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        form.add("target_id_type", "user_id");
+        form.add("target_id", kakaoUserId);
+
+        call(() -> http.post()
+                .uri(UNLINK_URL)
+                .header("Authorization", "KakaoAK " + adminKey)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .retrieve()
+                .body(String.class), "카카오 연결 끊기 실패");
     }
 
     // 카카오 요청 공통 처리: 실패하면 KakaoLoginException으로 바꿈
