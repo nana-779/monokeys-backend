@@ -1,9 +1,11 @@
 package com.green.keyboard_project.service;
 
+import com.green.keyboard_project.config.CacheConfig;
 import com.green.keyboard_project.dto.category.CategoryResponse;
 import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.repository.CategoryRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,6 +20,7 @@ public class CategoryService {
 
     private final CategoryRepository categoryRepository;
 
+    @Cacheable(cacheNames = CacheConfig.CATEGORIES_CACHE, key = "'all'")
     public List<CategoryResponse> getAllCategories() {
         // 모든 카테고리를 displayOrder 순으로 한 번의 쿼리로 일괄 조회
         List<Category> allCategories = categoryRepository.findAll(

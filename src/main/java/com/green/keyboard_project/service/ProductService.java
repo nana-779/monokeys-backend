@@ -1,5 +1,6 @@
 package com.green.keyboard_project.service;
 
+import com.green.keyboard_project.config.CacheConfig;
 import com.green.keyboard_project.dto.CreateProductRequest;
 import com.green.keyboard_project.dto.ProductResponse;
 import com.green.keyboard_project.dto.product.ProductListResponseDto;
@@ -19,6 +20,7 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -33,6 +35,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
@@ -49,10 +52,19 @@ public class ProductService {
 
     // ==================== [스토어프론트 조회 API - feature/products] ====================
 
+    @Cacheable(
+            cacheNames = CacheConfig.PRODUCT_LISTS_CACHE,
+            key = "T(com.green.keyboard_project.service.ProductService).listCacheKey(#category, #subcategory, null, null, #page, #size)"
+    )
     public ProductListResponseDto getProducts(String category, String subcategory, int page, int size) {
         return getProducts(category, subcategory, null, null, page, size);
     }
 
+    @Cacheable(
+            cacheNames = CacheConfig.PRODUCT_LISTS_CACHE,
+            key = "T(com.green.keyboard_project.service.ProductService).listCacheKey(#category, #subcategory, #keyword, #sort, #page, #size)",
+            condition = "#keyword == null || #keyword.isBlank()"
+    )
     public ProductListResponseDto getProducts(
             String category,
             String subcategory,
@@ -61,24 +73,16 @@ public class ProductService {
             int page,
             int size
     ) {
-        // category 호환 처리 (keyboards -> pcb)
-        if ("keyboards".equalsIgnoreCase(category)) {
-            category = "pcb";
-        }
-        // subcategory 호환 처리 (housing-abs -> housing-plastic)
-        if ("housing-abs".equalsIgnoreCase(subcategory)) {
-            subcategory = "housing-plastic";
-        }
-
-        String normalizedCategory = (category != null && !category.isBlank()) ? category.trim() : null;
-        String normalizedSubcategory = (subcategory != null && !subcategory.isBlank()) ? subcategory.trim() : null;
+        String normalizedCategory = normalizeCategory(category);
+        String normalizedSubcategory = normalizeSubcategory(subcategory);
+        String normalizedSort = normalizeSort(sort);
         int safePage = Math.max(0, page);
         int safeSize = Math.min(100, Math.max(1, size));
 
         Pageable pageable = PageRequest.of(
                 safePage,
                 safeSize,
-                resolveProductSort(sort)
+                resolveProductSort(normalizedSort)
         );
         Page<Product> productPage = productRepository.findAll(
                 buildProductSearchSpec(normalizedCategory, normalizedSubcategory, keyword),
@@ -114,6 +118,57 @@ public class ProductService {
                 .build();
     }
 
+    public static String normalizeCategory(String category) {
+        if (category == null || category.isBlank()) {
+            return "all";
+        }
+        String normalized = category.trim().toLowerCase(Locale.ROOT);
+        if ("keyboards".equals(normalized)) {
+            return "pcb";
+        }
+        return normalized;
+    }
+
+    public static String normalizeSubcategory(String subcategory) {
+        if (subcategory == null || subcategory.isBlank()) {
+            return "";
+        }
+        String normalized = subcategory.trim().toLowerCase(Locale.ROOT);
+        if ("housing-abs".equals(normalized)) {
+            return "housing-plastic";
+        }
+        return normalized;
+    }
+
+    public static String normalizeSort(String sort) {
+        if (sort == null || sort.isBlank()) {
+            return "default";
+        }
+        String normalized = sort.trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "price_asc", "price_desc", "latest", "name_asc" -> normalized;
+            default -> "default";
+        };
+    }
+
+    public static String listCacheKey(
+            String category,
+            String subcategory,
+            String keyword,
+            String sort,
+            int page,
+            int size
+    ) {
+        String normCat = normalizeCategory(category);
+        String normSub = normalizeSubcategory(subcategory);
+        String normKey = keyword == null ? "" : keyword.trim();
+        String normSort = normalizeSort(sort);
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        return normCat + "|" + normSub + "|" + normKey + "|" + normSort + "|" + safePage + "|" + safeSize;
+    }
+
+    @Cacheable(cacheNames = CacheConfig.PRODUCT_DETAILS_CACHE, key = "#productId")
     public ProductResponseDto getProductById(int productId) {
         Product product = productRepository.findActiveDetailById(productId)
                 .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다. (ID: " + productId + ")"));
@@ -301,10 +356,7 @@ public class ProductService {
     }
 
     private Sort resolveProductSort(String sort) {
-        if (sort == null) {
-            return Sort.by(Sort.Direction.ASC, "productId");
-        }
-        return switch (sort.trim().toLowerCase()) {
+        return switch (normalizeSort(sort)) {
             case "price_asc" -> Sort.by(Sort.Order.asc("basePrice"), Sort.Order.asc("productId"));
             case "price_desc" -> Sort.by(Sort.Order.desc("basePrice"), Sort.Order.asc("productId"));
             case "latest" -> Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("productId"));

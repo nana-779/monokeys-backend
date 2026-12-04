@@ -49,6 +49,7 @@ public class CartService {
     private final ManualBuildItemRepository manualBuildItemRepository;
     private final AutoBuildItemRepository autoBuildItemRepository;
     private final OrderItemRepository orderItemRepository;
+    private final CatalogCacheEvictor catalogCacheEvictor;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -399,6 +400,7 @@ public class CartService {
         if (lines == null || lines.isEmpty()) {
             return;
         }
+        Set<Integer> affectedProductIds = new HashSet<>();
         for (CartOrderLine line : lines) {
             if (line.quantity() <= 0 || line.stockTargets() == null) {
                 continue;
@@ -414,7 +416,11 @@ public class CartService {
                     );
                 }
                 target.setStockQuantity(target.getStockQuantity() - line.quantity());
+                affectedProductIds.add(target.getProductId());
             }
+        }
+        if (!affectedProductIds.isEmpty()) {
+            catalogCacheEvictor.evictProductsAfterCommit(affectedProductIds);
         }
     }
 
@@ -468,8 +474,14 @@ public class CartService {
     // 선택한 완제품 수량을 구성 부품별로 합산한 뒤 결제와 같은 순서로 잠급니다.
     @Transactional(propagation = Propagation.MANDATORY)
     public void restoreStockForOrder(int orderId, Map<Integer, Integer> selected) {
-        lockOrderStock(orderId, selected).forEach((product, quantity) ->
+        Map<Product, Integer> stock = lockOrderStock(orderId, selected);
+        stock.forEach((product, quantity) ->
                 product.setStockQuantity(Math.addExact(product.getStockQuantity(), quantity)));
+        if (!stock.isEmpty()) {
+            catalogCacheEvictor.evictProductsAfterCommit(
+                    stock.keySet().stream().map(Product::getProductId).toList()
+            );
+        }
     }
 
     /**

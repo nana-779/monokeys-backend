@@ -65,6 +65,8 @@ public class ReviewService {
     private final PaymentRepository paymentRepository;
     private final RefundRepository refundRepository;
     private final ProductImageStorageService imageStorageService;
+    private final ReviewSummaryService reviewSummaryService;
+    private final CatalogCacheEvictor catalogCacheEvictor;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -132,6 +134,7 @@ public class ReviewService {
 
         Review saved = reviewRepository.saveAndFlush(review);
         List<ReviewImage> savedImages = saveReviewImages(saved, resolvedUrls);
+        catalogCacheEvictor.evictProductReviewSummaryAfterCommit(saved.getProduct().getProductId());
         return toResponse(saved, savedImages, author.getUserId(), now, false);
     }
 
@@ -185,6 +188,9 @@ public class ReviewService {
         review.setContent(content);
         review.setEditCount(review.getEditCount() + 1);
         review.setUpdatedAt(now);
+        if (review.getProduct() != null) {
+            catalogCacheEvictor.evictProductReviewSummaryAfterCommit(review.getProduct().getProductId());
+        }
 
         return toResponse(review, finalImages, user.getUserId(), now, false);
     }
@@ -213,6 +219,9 @@ public class ReviewService {
         review.setDeletedAt(now);
         review.setUpdatedAt(now);
         deleteFilesAfterCommit(removedUrls);
+        if (review.getProduct() != null) {
+            catalogCacheEvictor.evictProductReviewSummaryAfterCommit(review.getProduct().getProductId());
+        }
     }
 
     /** 상품별 공개 리뷰 목록과 평점 요약 정보를 조회합니다. */
@@ -225,30 +234,7 @@ public class ReviewService {
             int page,
             int size
     ) {
-        productRepository.findById(productId)
-                .filter(product -> !product.isDeleted())
-                .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다."));
-
-        Map<Integer, Long> ratingCounts = new LinkedHashMap<>();
-        for (int star = 5; star >= 1; star--) {
-            ratingCounts.put(star, 0L);
-        }
-
-        long totalCount = 0;
-        long ratingSum = 0;
-        for (Object[] row : reviewRepository.findRatingDistributionByProductId(productId)) {
-            int star = ((Number) row[0]).intValue();
-            long count = ((Number) row[1]).longValue();
-            if (ratingCounts.containsKey(star)) {
-                ratingCounts.put(star, count);
-                totalCount += count;
-                ratingSum += (long) star * count;
-            }
-        }
-        double averageRating = totalCount == 0
-                ? 0.0
-                : Math.round((ratingSum * 10.0) / totalCount) / 10.0;
-        long photoReviewCount = reviewRepository.countPhotoReviewsByProductId(productId);
+        ReviewSummaryService.ProductReviewSummary summary = reviewSummaryService.getProductReviewSummary(productId);
 
         int safePage = Math.max(0, page);
         int safeSize = Math.min(50, Math.max(1, size));
@@ -261,10 +247,10 @@ public class ReviewService {
         List<ReviewResponse> items = mapReviews(reviewPage.getContent(), viewerUserId, true);
         return new ProductReviewListResponse(
                 productId,
-                averageRating,
-                totalCount,
-                photoReviewCount,
-                ratingCounts,
+                summary.averageRating(),
+                summary.totalCount(),
+                summary.photoReviewCount(),
+                summary.ratingCounts(),
                 items,
                 reviewPage.getNumber(),
                 reviewPage.getSize(),
