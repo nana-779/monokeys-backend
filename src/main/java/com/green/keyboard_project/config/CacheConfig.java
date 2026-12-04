@@ -19,6 +19,7 @@ public class CacheConfig {
     public static final String CATEGORIES_CACHE = "categories";
     public static final String PRODUCT_LISTS_CACHE = "productLists";
     public static final String PRODUCT_DETAILS_CACHE = "productDetails";
+    public static final String PRODUCT_REVIEW_SUMMARIES_CACHE = "productReviewSummaries";
 
     @Bean
     public CacheManager cacheManager() {
@@ -26,7 +27,8 @@ public class CacheConfig {
         manager.setCaches(List.of(
                 buildCache(CATEGORIES_CACHE, 5, TimeUnit.MINUTES, 10),
                 buildCache(PRODUCT_LISTS_CACHE, 30, TimeUnit.SECONDS, 500),
-                buildCache(PRODUCT_DETAILS_CACHE, 30, TimeUnit.SECONDS, 500)
+                buildCache(PRODUCT_DETAILS_CACHE, 30, TimeUnit.SECONDS, 500),
+                buildCache(PRODUCT_REVIEW_SUMMARIES_CACHE, 30, TimeUnit.SECONDS, 500)
         ));
         return manager;
     }

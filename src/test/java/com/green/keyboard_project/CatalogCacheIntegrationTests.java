@@ -13,8 +13,10 @@ import com.green.keyboard_project.repository.ProductRepository;
 import com.green.keyboard_project.repository.ProductSpecRepository;
 import com.green.keyboard_project.service.AdminProductService;
 import com.green.keyboard_project.service.CartService;
+import com.green.keyboard_project.service.CatalogCacheEvictor;
 import com.green.keyboard_project.service.CategoryService;
 import com.green.keyboard_project.service.ProductService;
+import com.green.keyboard_project.service.ReviewService;
 import com.green.keyboard_project.service.email.ResendEmailService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +44,8 @@ class CatalogCacheIntegrationTests {
     @Autowired ProductService productService;
     @Autowired AdminProductService adminProductService;
     @Autowired CartService cartService;
+    @Autowired ReviewService reviewService;
+    @Autowired CatalogCacheEvictor catalogCacheEvictor;
     @Autowired CacheManager cacheManager;
     @Autowired CategoryRepository categoryRepository;
     @Autowired ProductRepository productRepository;
@@ -136,10 +140,27 @@ class CatalogCacheIntegrationTests {
         var detailAfterStock = productService.getProductById(productId);
         assertThat(detailAfterStock.getStockQuantity()).isEqualTo(8);
 
-        // 관리자 삭제 시 상세·목록 캐시 무효화 검증
+        // 상품 리뷰 요약 캐시 히트 검증 (두 번째 조회부터 DB 재집계 없이 캐시 적중)
+        long summaryMissBefore = stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).missCount();
+        long summaryHitBefore = stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).hitCount();
+        var reviewsFirst = reviewService.getProductReviews(productId, null, "latest", false, 0, 8);
+        var reviewsSecond = reviewService.getProductReviews(productId, null, "latest", false, 0, 8);
+        assertThat(reviewsFirst.totalCount()).isEqualTo(0L);
+        assertThat(reviewsSecond.totalCount()).isEqualTo(0L);
+        assertThat(stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).missCount()).isEqualTo(summaryMissBefore + 1L);
+        assertThat(stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).hitCount()).isEqualTo(summaryHitBefore + 1L);
+
+        catalogCacheEvictor.evictProductReviewSummaryAfterCommit(productId);
+        reviewService.getProductReviews(productId, null, "latest", false, 0, 8);
+        assertThat(stats(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE).missCount()).isEqualTo(summaryMissBefore + 2L);
+
+        // 관리자 삭제 시 상세·목록·리뷰 요약 캐시 무효화 검증
         adminProductService.deleteProduct(productId);
         var listAfterDelete = productService.getProducts("housing", null, null, null, 0, 16);
         assertThat(listAfterDelete.getContent()).isEmpty();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                reviewService.getProductReviews(productId, null, "latest", false, 0, 8)
+        ).isInstanceOf(com.green.keyboard_project.exceptions.ResourceNotFoundException.class);
     }
 
     private CacheStats stats(String cacheName) {

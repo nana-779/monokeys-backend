@@ -24,13 +24,8 @@ public class CatalogCacheEvictor {
         ListCopy ids = ListCopy.of(productIds);
         runAfterCommit(() -> {
             clearCache(CacheConfig.PRODUCT_LISTS_CACHE);
-            Cache detailCache = cacheManager.getCache(CacheConfig.PRODUCT_DETAILS_CACHE);
-            if (detailCache == null) return;
-            if (ids.values().isEmpty()) {
-                detailCache.clear();
-            } else {
-                ids.values().forEach(detailCache::evict);
-            }
+            evictByIdsOrClear(CacheConfig.PRODUCT_DETAILS_CACHE, ids);
+            evictByIdsOrClear(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE, ids);
         });
     }
 
@@ -38,11 +33,31 @@ public class CatalogCacheEvictor {
         evictProductsAfterCommit(java.util.List.of(productId));
     }
 
+    public void evictProductReviewSummaryAfterCommit(int productId) {
+        runAfterCommit(() -> {
+            Cache summaryCache = cacheManager.getCache(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE);
+            if (summaryCache != null) {
+                summaryCache.evict(productId);
+            }
+        });
+    }
+
     public void evictAllProductsAfterCommit() {
         runAfterCommit(() -> {
             clearCache(CacheConfig.PRODUCT_LISTS_CACHE);
             clearCache(CacheConfig.PRODUCT_DETAILS_CACHE);
+            clearCache(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE);
         });
+    }
+
+    private void evictByIdsOrClear(String cacheName, ListCopy ids) {
+        Cache cache = cacheManager.getCache(cacheName);
+        if (cache == null) return;
+        if (ids.values().isEmpty()) {
+            cache.clear();
+        } else {
+            ids.values().forEach(cache::evict);
+        }
     }
 
     private void clearCache(String cacheName) {
