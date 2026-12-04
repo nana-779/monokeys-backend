@@ -121,6 +121,19 @@ class CatalogCacheIntegrationTests {
         assertThat(searchRes.getContent()).hasSize(1);
         assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount()).isEqualTo(missesBeforeSearch);
 
+        // 존재하지 않는 카테고리(0건 결과)나 과도한 페이지 번호는 캐시를 점유하지 않는다
+        long missesBeforeFlood = stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount();
+        long hitsBeforeFlood = stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount();
+        var unknownCatFirst = productService.getProducts("nonexistent-cat-1", null, null, null, 0, 16);
+        var unknownCatSecond = productService.getProducts("nonexistent-cat-1", null, null, null, 0, 16);
+        var excessivePageRes = productService.getProducts("housing", null, null, null, 21, 16);
+        assertThat(unknownCatFirst.getContent()).isEmpty();
+        assertThat(unknownCatSecond.getContent()).isEmpty();
+        assertThat(excessivePageRes.getContent()).isEmpty();
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).hitCount()).isEqualTo(hitsBeforeFlood);
+        // page=21은 condition에서 제외되어 missCount가 증가하지 않고, 0건 카테고리는 unless로 저장되지 않는다
+        assertThat(stats(CacheConfig.PRODUCT_LISTS_CACHE).missCount()).isEqualTo(missesBeforeFlood + 2L);
+
         // 관리자 수정 시 상세·목록 캐시가 즉시 무효화되어 최신 가격/이름이 조회된다
         UpdateProductRequest updateReq = new UpdateProductRequest();
         updateReq.setName("캐시 검증 알루미늄 V2");
