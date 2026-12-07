@@ -4,8 +4,10 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.support.NoOpCacheManager;
 
-import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -14,22 +16,54 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class FrontendRevalidationClientTests {
 
     @Test
-    void staysDisabledWhenUrlOrSecretIsBlank() {
+    void staysDisabledWhenUrlOrSecretIsBlankOrInvalid() {
         FrontendRevalidationClient missingUrl = new FrontendRevalidationClient("", "secret");
         FrontendRevalidationClient missingSecret = new FrontendRevalidationClient("http://localhost:3000/api/revalidate", "  ");
         FrontendRevalidationClient badScheme = new FrontendRevalidationClient("ftp://localhost:3000/api/revalidate", "secret");
+        FrontendRevalidationClient withFragment = new FrontendRevalidationClient("http://localhost:3000/api/revalidate#frag", "secret");
+        FrontendRevalidationClient withUserInfo = new FrontendRevalidationClient("http://user:pass@localhost:3000/api/revalidate", "secret");
+        FrontendRevalidationClient badHeaderSecretCR = new FrontendRevalidationClient("http://localhost:3000/api/revalidate", "bad\r\nsecret");
+        FrontendRevalidationClient badHeaderSecretNonAscii = new FrontendRevalidationClient("http://localhost:3000/api/revalidate", "한글시크릿");
 
         assertThat(missingUrl.isEnabled()).isFalse();
         assertThat(missingSecret.isEnabled()).isFalse();
         assertThat(badScheme.isEnabled()).isFalse();
+        assertThat(withFragment.isEnabled()).isFalse();
+        assertThat(withUserInfo.isEnabled()).isFalse();
+        assertThat(badHeaderSecretCR.isEnabled()).isFalse();
+        assertThat(badHeaderSecretNonAscii.isEnabled()).isFalse();
 
         // 비활성 상태에서는 예외 없이 즉시 완료된다
         missingUrl.revalidateProductsAsync(List.of(1, 2)).join();
         missingSecret.revalidateAllCatalogAsync().join();
+        withFragment.revalidateProductsAsync(List.of(1)).join();
+        badHeaderSecretCR.revalidateProductsAsync(List.of(1)).join();
+        badHeaderSecretNonAscii.revalidateAllCatalogAsync().join();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void ignoresSynchronousDispatchExceptionsWithoutPropagating() {
+        HttpClient failingClient = mock(HttpClient.class);
+        when(failingClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenThrow(new IllegalArgumentException("simulated synchronous failure"));
+
+        FrontendRevalidationClient client = new FrontendRevalidationClient(
+                "http://127.0.0.1:3000/api/revalidate",
+                "valid-secret",
+                failingClient
+        );
+        CatalogCacheEvictor evictor = new CatalogCacheEvictor(new NoOpCacheManager(), client);
+
+        evictor.evictProductAfterCommit(99);
+        client.revalidateProductsAsync(List.of(99)).join();
     }
 
     @Test

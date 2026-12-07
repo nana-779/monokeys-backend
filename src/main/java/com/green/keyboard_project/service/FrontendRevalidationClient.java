@@ -49,8 +49,10 @@ public class FrontendRevalidationClient {
     }
 
     FrontendRevalidationClient(String revalidateUrl, String revalidateSecret, HttpClient httpClient) {
-        this.endpoint = parseEndpoint(revalidateUrl);
-        this.secret = revalidateSecret == null ? "" : revalidateSecret.trim();
+        URI parsedEndpoint = parseEndpoint(revalidateUrl);
+        String parsedSecret = parseSecret(parsedEndpoint, revalidateSecret);
+        this.endpoint = parsedSecret.isEmpty() ? null : parsedEndpoint;
+        this.secret = this.endpoint == null ? "" : parsedSecret;
         this.httpClient = httpClient;
     }
 
@@ -100,25 +102,30 @@ public class FrontendRevalidationClient {
     }
 
     private CompletableFuture<Void> dispatchChunk(List<String> tags) {
-        String payload = toJsonPayload(tags);
-        HttpRequest request = HttpRequest.newBuilder(endpoint)
-                .timeout(REQUEST_TIMEOUT)
-                .header("Content-Type", "application/json")
-                .header("x-revalidate-secret", secret)
-                .POST(HttpRequest.BodyPublishers.ofString(payload))
-                .build();
+        try {
+            String payload = toJsonPayload(tags);
+            HttpRequest request = HttpRequest.newBuilder(endpoint)
+                    .timeout(REQUEST_TIMEOUT)
+                    .header("Content-Type", "application/json")
+                    .header("x-revalidate-secret", secret)
+                    .POST(HttpRequest.BodyPublishers.ofString(payload))
+                    .build();
 
-        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding())
-                .handle((response, error) -> {
-                    if (error != null) {
-                        log.warn("프론트엔드 캐시 무효화 웹훅 호출 실패(본 트랜잭션 영향 없음): {}", error.getMessage());
+            return httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding())
+                    .handle((response, error) -> {
+                        if (error != null) {
+                            log.warn("프론트엔드 캐시 무효화 웹훅 호출 실패(본 트랜잭션 영향 없음): {}", error.getMessage());
+                            return null;
+                        }
+                        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                            log.warn("프론트엔드 캐시 무효화 웹훅 비정상 응답: status={}", response.statusCode());
+                        }
                         return null;
-                    }
-                    if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                        log.warn("프론트엔드 캐시 무효화 웹훅 비정상 응답: status={}", response.statusCode());
-                    }
-                    return null;
-                });
+                    });
+        } catch (RuntimeException synchronousError) {
+            log.warn("프론트엔드 캐시 무효화 웹훅 요청 생성·전송 실패(본 트랜잭션 영향 없음): {}", synchronousError.getMessage());
+            return CompletableFuture.completedFuture(null);
+        }
     }
 
     private static URI parseEndpoint(String rawUrl) {
@@ -133,12 +140,39 @@ public class FrontendRevalidationClient {
                 return null;
             }
             if (uri.getHost() == null || uri.getHost().isBlank()) {
+                log.warn("호스트가 없는 app.frontend.revalidate-url 설정으로 비활성화합니다: {}", rawUrl);
                 return null;
             }
+            if (uri.getRawFragment() != null || uri.getRawUserInfo() != null) {
+                log.warn("fragment 또는 userinfo가 포함된 revalidate-url은 사용할 수 없어 비활성화합니다.");
+                return null;
+            }
+            HttpRequest.newBuilder(uri);
             return uri;
         } catch (IllegalArgumentException invalid) {
             log.warn("잘못된 app.frontend.revalidate-url 설정으로 비활성화합니다: {}", rawUrl);
             return null;
+        }
+    }
+
+    private static String parseSecret(URI validatedEndpoint, String rawSecret) {
+        if (validatedEndpoint == null || rawSecret == null || rawSecret.isBlank()) {
+            return "";
+        }
+        String trimmed = rawSecret.trim();
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch < 0x20 || ch >= 0x7F) {
+                log.warn("HTTP 헤더에 사용할 수 없는 문자가 포함된 revalidate-secret 설정으로 비활성화합니다.");
+                return "";
+            }
+        }
+        try {
+            HttpRequest.newBuilder(validatedEndpoint).header("x-revalidate-secret", trimmed);
+            return trimmed;
+        } catch (IllegalArgumentException invalid) {
+            log.warn("유효하지 않은 HTTP 헤더 값인 revalidate-secret 설정으로 비활성화합니다.");
+            return "";
         }
     }
 
