@@ -54,7 +54,9 @@ public class ProductService {
 
     @Cacheable(
             cacheNames = CacheConfig.PRODUCT_LISTS_CACHE,
-            key = "T(com.green.keyboard_project.service.ProductService).listCacheKey(#category, #subcategory, null, null, #page, #size)"
+            key = "T(com.green.keyboard_project.service.ProductService).listCacheKey(#category, #subcategory, null, null, #page, #size)",
+            condition = "#page >= 0 && #page <= 20 && !T(com.green.keyboard_project.service.CatalogCacheEvictor).hasPendingTransactionEviction()",
+            unless = "#result == null || #result.getContent() == null || #result.getContent().isEmpty()"
     )
     public ProductListResponseDto getProducts(String category, String subcategory, int page, int size) {
         return getProducts(category, subcategory, null, null, page, size);
@@ -63,7 +65,8 @@ public class ProductService {
     @Cacheable(
             cacheNames = CacheConfig.PRODUCT_LISTS_CACHE,
             key = "T(com.green.keyboard_project.service.ProductService).listCacheKey(#category, #subcategory, #keyword, #sort, #page, #size)",
-            condition = "#keyword == null || #keyword.isBlank()"
+            condition = "(#keyword == null || #keyword.isBlank()) && #page >= 0 && #page <= 20 && !T(com.green.keyboard_project.service.CatalogCacheEvictor).hasPendingTransactionEviction()",
+            unless = "#result == null || #result.getContent() == null || #result.getContent().isEmpty()"
     )
     public ProductListResponseDto getProducts(
             String category,
@@ -168,7 +171,11 @@ public class ProductService {
         return normCat + "|" + normSub + "|" + normKey + "|" + normSort + "|" + safePage + "|" + safeSize;
     }
 
-    @Cacheable(cacheNames = CacheConfig.PRODUCT_DETAILS_CACHE, key = "#productId")
+    @Cacheable(
+            cacheNames = CacheConfig.PRODUCT_DETAILS_CACHE,
+            key = "#productId",
+            condition = "!T(com.green.keyboard_project.service.CatalogCacheEvictor).hasPendingTransactionEviction()"
+    )
     public ProductResponseDto getProductById(int productId) {
         Product product = productRepository.findActiveDetailById(productId)
                 .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다. (ID: " + productId + ")"));

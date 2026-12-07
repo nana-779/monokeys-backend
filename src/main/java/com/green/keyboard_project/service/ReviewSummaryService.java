@@ -29,7 +29,11 @@ public class ReviewSummaryService {
             Map<Integer, Long> ratingCounts
     ) {}
 
-    @Cacheable(cacheNames = CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE, key = "#productId")
+    @Cacheable(
+            cacheNames = CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE,
+            key = "#productId",
+            condition = "!T(com.green.keyboard_project.service.CatalogCacheEvictor).hasPendingTransactionEviction()"
+    )
     public ProductReviewSummary getProductReviewSummary(int productId) {
         productRepository.findById(productId)
                 .filter(product -> !product.isDeleted())
