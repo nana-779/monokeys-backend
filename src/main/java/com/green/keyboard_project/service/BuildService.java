@@ -447,18 +447,19 @@ public class BuildService {
     }
 
     private User resolveActorUser(Integer userId) {
-        if (userId == null) return null;
+        if (userId == null) {
+            throw new UnauthenticatedException("커스텀 빌드를 저장하려면 로그인이 필요합니다.");
+        }
         return userRepository.findById(userId)
                 .filter(u -> !u.isDeleted())
                 .orElseThrow(() -> new UnauthenticatedException("유효하지 않은 회원 정보입니다."));
     }
 
     private void verifyAccess(User owner, Integer userId, String forbiddenMessage) {
-        if (owner == null) return;
         if (userId == null) {
             throw new UnauthenticatedException("로그인이 필요합니다.");
         }
-        if (owner.getUserId() != userId) {
+        if (owner == null || owner.getUserId() != userId) {
             throw new AuthorizationFailureException(forbiddenMessage);
         }
     }

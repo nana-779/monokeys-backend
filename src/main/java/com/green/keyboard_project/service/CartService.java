@@ -126,7 +126,7 @@ public class CartService {
             ManualBuild manualBuild = manualBuildRepository.findById(request.getManualBuildId())
                     .orElseThrow(() -> new ResourceNotFoundException("커스텀 빌드를 찾을 수 없습니다."));
 
-            if (manualBuild.getUser() != null && manualBuild.getUser().getUserId() != user.getUserId()) {
+            if (manualBuild.getUser() == null || manualBuild.getUser().getUserId() != user.getUserId()) {
                 throw new InvalidStateException("본인이 생성한 커스텀 빌드만 장바구니에 담을 수 있습니다.");
             }
 
@@ -147,7 +147,7 @@ public class CartService {
             AutoBuild autoBuild = autoBuildRepository.findById(request.getAutoBuildId())
                     .orElseThrow(() -> new ResourceNotFoundException("추천 빌드를 찾을 수 없습니다."));
 
-            if (autoBuild.getUser() != null && autoBuild.getUser().getUserId() != user.getUserId()) {
+            if (autoBuild.getUser() == null || autoBuild.getUser().getUserId() != user.getUserId()) {
                 throw new InvalidStateException("본인이 생성한 커스텀 빌드만 장바구니에 담을 수 있습니다.");
             }
 
