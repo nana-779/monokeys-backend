@@ -52,6 +52,9 @@ public class CartService {
     private final CatalogCacheEvictor catalogCacheEvictor;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    // 한 번에 담거나 바꿀 수 있는 최대 수량 (int 오버플로우 방지)
+    private static final int MAX_QUANTITY = 999;
+
     /**
      * 회원의 장바구니 목록 조회 (GET /api/cart)
      * - 장바구니 항목·빌드 부품·품목별 사용 수량을 일괄 로드해 N+1 쿼리를 방지합니다.
@@ -119,6 +122,9 @@ public class CartService {
         // (잠금 후에 장바구니를 조회해야 앞선 요청이 추가한 줄이 보여 같은 상품이 두 줄로 나뉘지 않음)
         User user = findUserForCartUpdate(userId);
         int quantity = (request.getQuantity() != null && request.getQuantity() > 0) ? request.getQuantity() : 1;
+        if (quantity > MAX_QUANTITY) {
+            throw new InvalidStateException("한 번에 최대 " + MAX_QUANTITY + "개까지 담을 수 있습니다.");
+        }
         CartSnapshot snapshot = loadCartSnapshot(userId);
 
         // [A] 수동 커스텀 키보드 빌드 저장
@@ -221,6 +227,9 @@ public class CartService {
         findUserForCartUpdate(userId);
         if (quantity <= 0) {
             throw new InvalidStateException("1개 이상의 수량만 지정할 수 있습니다.");
+        }
+        if (quantity > MAX_QUANTITY) {
+            throw new InvalidStateException("최대 " + MAX_QUANTITY + "개까지 지정할 수 있습니다.");
         }
 
         CartSnapshot snapshot = loadCartSnapshot(userId);
