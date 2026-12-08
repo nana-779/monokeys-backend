@@ -137,7 +137,7 @@ class MemberIntegrationTests {
     @Test void connectsOnlyToIsolatedTestDatabase() {
         assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualToIgnoringCase("keyboard_test");
         assertThat(context.getEnvironment().getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("create-drop");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='PUBLIC'", Integer.class)).isEqualTo(23);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='PUBLIC'", Integer.class)).isEqualTo(25); // 엔티티 24개 + Refund의 refund_item(@ElementCollection) 1개, social_account 추가로 25개 (AUTH-007)
     }
 
 
