@@ -2,7 +2,7 @@ package com.green.keyboard_project.config.kakao;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-// secret 파일의 kakao.* 설정값을 한곳에 모아 둠
+// application.properties의 kakao.* 설정값(환경변수로 주입)을 한곳에 모아 둠
 // 키가 없는 팀원도 서버는 켜져야 하므로 필수 확인(@NotBlank)은 걸지 않고,
 // 실제로 카카오 로그인을 쓸 때 비어 있는지 확인함
 @ConfigurationProperties(prefix = "kakao")
