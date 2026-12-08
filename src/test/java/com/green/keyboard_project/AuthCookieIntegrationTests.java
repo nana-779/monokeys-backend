@@ -152,6 +152,27 @@ class AuthCookieIntegrationTests {
   }
   mvc.perform(post("/api/auth/login").contentType("application/json").content(unknown)).andExpect(status().isTooManyRequests());
  }
+ // BCrypt 한도(72바이트)를 넘는 비밀번호는 서비스에 들어가기 전에 400으로 거절 (500 방지)
+ @Test void rejectsLoginPasswordOver72BytesWith400()throws Exception{
+  String email="long-password@example.com";signup(email);
+  mvc.perform(post("/api/auth/login").contentType("application/json")
+    .content("{\"email\":\""+email+"\",\"password\":\""+"a".repeat(73)+"\"}"))
+   .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+ }
+ // 72바이트까지는 길이 검사를 통과해 일반 로그인 실패(401)로 처리
+ @Test void acceptsLoginPasswordOf72BytesForAuthentication()throws Exception{
+  String email="boundary-password@example.com";signup(email);
+  mvc.perform(post("/api/auth/login").contentType("application/json")
+    .content("{\"email\":\""+email+"\",\"password\":\""+"a".repeat(72)+"\"}"))
+   .andExpect(status().isUnauthorized());
+ }
+ // 한글은 글자당 3바이트라 25자(75바이트)도 400으로 거절
+ @Test void rejectsLoginKoreanPasswordOver72BytesWith400()throws Exception{
+  String email="korean-password@example.com";signup(email);
+  mvc.perform(post("/api/auth/login").contentType("application/json")
+    .content("{\"email\":\""+email+"\",\"password\":\""+"가".repeat(25)+"\"}"))
+   .andExpect(status().isBadRequest());
+ }
  @Test void refreshRotatesRefreshTokenAndRejectsOldOne()throws Exception{
   String email="rotation@example.com";signup(email);var cookies=login(email);
   long count=tokens.count();
