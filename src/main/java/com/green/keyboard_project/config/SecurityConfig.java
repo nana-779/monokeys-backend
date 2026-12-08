@@ -99,10 +99,14 @@ public class SecurityConfig {
                                 "/api/payments/orders/{orderNumber}/refund/request/**").authenticated()
                         // 리뷰 작성·수정·삭제·조회 및 이미지 업로드/삭제 API 보호
                         .requestMatchers("/api/reviews/**").authenticated()
+                        // 커스텀 키보드 추천 계산만 비로그인 허용, 빌드 저장·조회·수정은 로그인 필요
+                        .requestMatchers(HttpMethod.POST, "/api/builds/auto/recommend").permitAll()
+                        .requestMatchers("/api/builds/**").authenticated()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/products/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/products/**", "/uploads/**").permitAll()
                         .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-resources/**").permitAll()
-                        .anyRequest().permitAll()
+                        .requestMatchers("/error").permitAll()
+                        .anyRequest().authenticated()
                 )
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint((req, res, ex) -> writeError(res, 401, "로그인이 필요합니다."))

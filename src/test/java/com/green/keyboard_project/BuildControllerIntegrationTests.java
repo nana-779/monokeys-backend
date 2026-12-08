@@ -170,6 +170,8 @@ class BuildControllerIntegrationTests {
 
     @Test
     void rejectIncompatibleLayoutAndUnsupportedSwitchPinAndSoldOutPart() throws Exception {
+        Cookie[] cookies = signupAndLogin("builder-validate@example.com");
+
         // 1) 87 하우징 + 65 기판 -> 배열 불일치 400
         String layoutMismatch = """
                 {
@@ -184,7 +186,7 @@ class BuildControllerIntegrationTests {
                 switchLinear5Pin.getProductId(),
                 keycapPbt.getProductId()
         );
-        mvc.perform(post("/api/builds/manual").contentType("application/json").content(layoutMismatch))
+        mvc.perform(post("/api/builds/manual").cookie(cookies).contentType("application/json").content(layoutMismatch))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false));
 
@@ -202,7 +204,7 @@ class BuildControllerIntegrationTests {
                 switchTactile3Pin.getProductId(),
                 keycapPbt.getProductId()
         );
-        mvc.perform(post("/api/builds/manual").contentType("application/json").content(pinMismatch))
+        mvc.perform(post("/api/builds/manual").cookie(cookies).contentType("application/json").content(pinMismatch))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false));
 
@@ -220,7 +222,7 @@ class BuildControllerIntegrationTests {
                 switchLinear5Pin.getProductId(),
                 soldOutKeycap.getProductId()
         );
-        mvc.perform(post("/api/builds/manual").contentType("application/json").content(soldOutRequest))
+        mvc.perform(post("/api/builds/manual").cookie(cookies).contentType("application/json").content(soldOutRequest))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false));
 
@@ -238,7 +240,7 @@ class BuildControllerIntegrationTests {
                 switchLinear5Pin.getProductId(),
                 customKeycap.getProductId()
         );
-        mvc.perform(post("/api/builds/manual").contentType("application/json").content(customKeycapRequest))
+        mvc.perform(post("/api/builds/manual").cookie(cookies).contentType("application/json").content(customKeycapRequest))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false));
     }
@@ -393,6 +395,45 @@ class BuildControllerIntegrationTests {
                 .andExpect(status().isUnauthorized());
         mvc.perform(get("/api/builds/auto/" + autoBuildId).cookie(otherCookies))
                 .andExpect(status().isForbidden());
+        mvc.perform(post("/api/builds/manual").contentType("application/json").content(saveAutoBody))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/builds/auto").contentType("application/json").content(saveAutoBody))
+                .andExpect(status().isUnauthorized());
+
+        // 주인이 없는(user=null) 기존 빌드도 타인 조회·수정·장바구니 담기를 차단한다
+        ManualBuild orphanBuild = new ManualBuild();
+        orphanBuild.setBuildName("소유자 없는 기존 빌드");
+        orphanBuild.setIncludeAssembly(true);
+        orphanBuild.setAssemblyFee(20000);
+        orphanBuild.setTotalPrice(240000);
+        orphanBuild.setCreatedAt(LocalDateTime.now());
+        orphanBuild = manualBuildRepository.saveAndFlush(orphanBuild);
+        mvc.perform(get("/api/builds/manual/" + orphanBuild.getManualBuildId()).cookie(otherCookies))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/cart").cookie(otherCookies).contentType("application/json")
+                        .content("{\"manualBuildId\":" + orphanBuild.getManualBuildId() + ",\"quantity\":1}"))
+                .andExpect(status().isBadRequest());
+
+        // 이미 장바구니에 남아 있던 user=null 빌드의 수량 변경과 주문 생성도 차단한다
+        User otherUser = userRepository.findByEmail("other@example.com").orElseThrow();
+        CartItem legacyOrphanCartItem = new CartItem();
+        legacyOrphanCartItem.setUser(otherUser);
+        legacyOrphanCartItem.setManualBuild(orphanBuild);
+        legacyOrphanCartItem.setQuantity(1);
+        legacyOrphanCartItem.setCreatedAt(LocalDateTime.now());
+        legacyOrphanCartItem.setUpdatedAt(LocalDateTime.now());
+        legacyOrphanCartItem = cartItemRepository.saveAndFlush(legacyOrphanCartItem);
+        final int legacyOrphanCartItemId = legacyOrphanCartItem.getCartItemId();
+
+        mvc.perform(patch("/api/cart/" + legacyOrphanCartItemId)
+                        .cookie(otherCookies)
+                        .contentType("application/json")
+                        .content("{\"quantity\":2}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("본인이 생성한 커스텀 빌드만 수량을 변경할 수 있습니다."));
+        assertThatThrownBy(() -> cartService.resolveCartItemsForOrder(otherUser.getUserId(), List.of(legacyOrphanCartItemId)))
+                .isInstanceOf(InvalidStateException.class)
+                .hasMessage("본인이 생성한 커스텀 빌드만 주문할 수 있습니다.");
     }
 
     private Category saveCategory(String id, Category parent, String name, int order) {
