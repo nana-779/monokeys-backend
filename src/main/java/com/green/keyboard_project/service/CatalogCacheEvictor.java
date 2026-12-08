@@ -21,6 +21,7 @@ public class CatalogCacheEvictor {
     private static final Object TX_PENDING_EVICTION_KEY = new Object();
 
     private final CacheManager cacheManager;
+    private final FrontendRevalidationClient frontendRevalidationClient;
 
     public static boolean hasPendingTransactionEviction() {
         return TransactionSynchronizationManager.isSynchronizationActive()
@@ -36,6 +37,7 @@ public class CatalogCacheEvictor {
             clearCache(CacheConfig.PRODUCT_LISTS_CACHE);
             evictByIds(CacheConfig.PRODUCT_DETAILS_CACHE, ids);
             evictByIds(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE, ids);
+            frontendRevalidationClient.revalidateProductsAsync(ids.values());
         });
     }
 
@@ -57,6 +59,7 @@ public class CatalogCacheEvictor {
             clearCache(CacheConfig.PRODUCT_LISTS_CACHE);
             clearCache(CacheConfig.PRODUCT_DETAILS_CACHE);
             clearCache(CacheConfig.PRODUCT_REVIEW_SUMMARIES_CACHE);
+            frontendRevalidationClient.revalidateAllCatalogAsync();
         });
     }
 

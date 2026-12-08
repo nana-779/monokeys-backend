@@ -48,12 +48,12 @@ dependencies {
 
 	// ECS 배포용
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+	// S3 연동
+	implementation platform('software.amazon.awssdk:bom:2.31.78')
+	implementation 'software.amazon.awssdk:s3'
 }
 
 tasks.named('test') {
 	useJUnitPlatform()
-}
-
-jar {
-	enabled = false
 }
