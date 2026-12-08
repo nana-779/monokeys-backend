@@ -6,14 +6,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
+import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.S3Object;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -145,15 +149,24 @@ public class ProductImageStorageService {
             String filename = UUID.randomUUID() + "." + extension;
             if (isS3Enabled()) {
                 String key = toS3Key(urlPrefix, filename);
-                s3Client.putObject(
-                        PutObjectRequest.builder()
-                                .bucket(s3Bucket)
-                                .key(key)
-                                .contentType(contentType)
-                                .build(),
-                        RequestBody.fromBytes(bytes)
-                );
-                return s3BaseUrl + urlPrefix + filename;
+                String canonicalMime = mimeFor(extension);
+                String cacheControl = CUSTOM_KEYCAPS_PREFIX.equals(urlPrefix)
+                        ? "private, max-age=2592000"
+                        : "public, max-age=2592000";
+                try {
+                    s3Client.putObject(
+                            PutObjectRequest.builder()
+                                    .bucket(s3Bucket)
+                                    .key(key)
+                                    .contentType(canonicalMime)
+                                    .cacheControl(cacheControl)
+                                    .build(),
+                            RequestBody.fromBytes(bytes)
+                    );
+                    return s3BaseUrl + urlPrefix + filename;
+                } catch (SdkException e) {
+                    throw new IllegalStateException("이미지를 S3에 저장할 수 없습니다.", e);
+                }
             }
             Files.createDirectories(targetDir);
             Files.write(targetDir.resolve(filename), bytes);
@@ -188,7 +201,7 @@ public class ProductImageStorageService {
                         .key(toS3Key(matchedPrefix, filename))
                         .build());
                 return;
-            } catch (S3Exception e) {
+            } catch (SdkException e) {
                 throw new IllegalStateException("기존 이미지를 S3에서 삭제할 수 없습니다.", e);
             }
         }
@@ -219,6 +232,8 @@ public class ProductImageStorageService {
                 if (e.statusCode() == 404) {
                     throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
                 }
+                throw new IllegalStateException("리뷰 이미지 확인 중 S3 오류가 발생했습니다.", e);
+            } catch (SdkException e) {
                 throw new IllegalStateException("리뷰 이미지 확인 중 S3 오류가 발생했습니다.", e);
             }
         }
@@ -299,6 +314,41 @@ public class ProductImageStorageService {
         }
         return bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
                 && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
+    }
+
+    public boolean isS3StorageEnabled() {
+        return isS3Enabled();
+    }
+
+    /** S3에 저장된 오래된 커스텀 키캡 이미지 키 목록을 조회해 유예 기간이 지난 미참조 파일을 정리할 수 있도록 지원합니다. */
+    public java.util.List<S3Object> listCustomKeycapObjectsInS3() {
+        if (!isS3Enabled()) return java.util.List.of();
+        String prefix = CUSTOM_KEYCAPS_PREFIX.substring(1);
+        java.util.List<S3Object> objects = new java.util.ArrayList<>();
+        String continuationToken = null;
+        do {
+            ListObjectsV2Request.Builder req = ListObjectsV2Request.builder()
+                    .bucket(s3Bucket)
+                    .prefix(prefix);
+            if (continuationToken != null) {
+                req.continuationToken(continuationToken);
+            }
+            ListObjectsV2Response res = s3Client.listObjectsV2(req.build());
+            objects.addAll(res.contents());
+            continuationToken = Boolean.TRUE.equals(res.isTruncated()) ? res.nextContinuationToken() : null;
+        } while (continuationToken != null);
+        return objects;
+    }
+
+    public boolean deleteCustomKeycapObjectInS3(String key) {
+        if (!isS3Enabled() || key == null || !key.startsWith(CUSTOM_KEYCAPS_PREFIX.substring(1))) {
+            return false;
+        }
+        s3Client.deleteObject(DeleteObjectRequest.builder()
+                .bucket(s3Bucket)
+                .key(key)
+                .build());
+        return true;
     }
 
     private String toS3Key(String urlPrefix, String filename) {
