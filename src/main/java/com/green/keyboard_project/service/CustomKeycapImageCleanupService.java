@@ -54,6 +54,17 @@ public class CustomKeycapImageCleanupService {
         if (isReferenced(filename)) {
             return false;
         }
+        if (imageStorageService.isS3StorageEnabled()) {
+            try {
+                if (imageUrl != null && imageUrl.contains(CUSTOM_KEYCAPS_PREFIX)) {
+                    imageStorageService.deleteByUrl(imageUrl);
+                    return true;
+                }
+                return false;
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("커스텀 키캡 이미지를 삭제할 수 없습니다.", e);
+            }
+        }
         Path baseDir = imageStorageService.getCustomKeycapDirectory().toAbsolutePath().normalize();
         Path target = baseDir.resolve(filename).normalize();
         if (!target.startsWith(baseDir)) {
@@ -81,6 +92,9 @@ public class CustomKeycapImageCleanupService {
 
     @Transactional(readOnly = true)
     public int cleanupOrphanFilesOlderThan(Duration gracePeriod) {
+        if (imageStorageService.isS3StorageEnabled()) {
+            return cleanupS3OrphanFilesOlderThan(gracePeriod);
+        }
         Path directory = imageStorageService.getCustomKeycapDirectory();
         if (!Files.isDirectory(directory)) {
             return 0;
@@ -114,6 +128,36 @@ public class CustomKeycapImageCleanupService {
 
         if (deletedCount > 0) {
             log.info("커스텀 키캡 고아 이미지 {}건을 정리했습니다.", deletedCount);
+        }
+        return deletedCount;
+    }
+
+    private int cleanupS3OrphanFilesOlderThan(Duration gracePeriod) {
+        Instant cutoff = Instant.now().minus(gracePeriod);
+        int deletedCount = 0;
+        try {
+            for (var obj : imageStorageService.listCustomKeycapObjectsInS3()) {
+                String key = obj.key();
+                String filename = key.substring(key.lastIndexOf('/') + 1);
+                if (!UUID_IMAGE_FILENAME.matcher(filename).matches()) {
+                    continue;
+                }
+                Instant lastModified = obj.lastModified();
+                if (lastModified != null && lastModified.isAfter(cutoff)) {
+                    continue;
+                }
+                if (isReferenced(filename)) {
+                    continue;
+                }
+                if (imageStorageService.deleteCustomKeycapObjectInS3(key)) {
+                    deletedCount++;
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("S3 커스텀 키캡 고아 이미지 정리 중 오류가 발생했습니다.", e);
+        }
+        if (deletedCount > 0) {
+            log.info("S3 커스텀 키캡 고아 이미지 {}건을 정리했습니다.", deletedCount);
         }
         return deletedCount;
     }
