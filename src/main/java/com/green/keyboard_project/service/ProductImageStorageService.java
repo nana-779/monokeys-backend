@@ -6,6 +6,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -29,12 +37,17 @@ public class ProductImageStorageService {
     private final Path reviewDirectory;
     private final String publicBaseUrl;
 
+    private final String s3Bucket;
+    private final String s3BaseUrl;
+    private final S3Client s3Client;
+
     public ProductImageStorageService(
             String directory,
             String customKeycapDirectory,
+            String reviewDirectory,
             String publicBaseUrl
     ) {
-        this(directory, customKeycapDirectory, "./uploads/reviews", publicBaseUrl);
+        this(directory, customKeycapDirectory, reviewDirectory, publicBaseUrl, "", "ap-northeast-2", "");
     }
 
     @Autowired
@@ -42,12 +55,37 @@ public class ProductImageStorageService {
             @Value("${app.upload.directory:./uploads/products}") String directory,
             @Value("${app.upload.custom-keycap-directory:./uploads/custom-keycaps}") String customKeycapDirectory,
             @Value("${app.upload.review-directory:./uploads/reviews}") String reviewDirectory,
-            @Value("${app.upload.public-base-url:http://localhost:8080}") String publicBaseUrl
+            @Value("${app.upload.public-base-url:http://localhost:8080}") String publicBaseUrl,
+            @Value("${app.upload.s3.bucket:}") String s3Bucket,
+            @Value("${app.upload.s3.region:ap-northeast-2}") String s3Region,
+            @Value("${app.upload.s3.base-url:}") String s3BaseUrl
     ) {
         this.uploadDirectory = Path.of(directory).toAbsolutePath().normalize();
         this.customKeycapDirectory = Path.of(customKeycapDirectory).toAbsolutePath().normalize();
         this.reviewDirectory = Path.of(reviewDirectory).toAbsolutePath().normalize();
         this.publicBaseUrl = publicBaseUrl.replaceAll("/$", "");
+        this.s3Bucket = s3Bucket == null ? "" : s3Bucket.trim();
+
+        if (this.s3Bucket.isEmpty()) {
+            this.s3BaseUrl = "";
+            this.s3Client = null;
+        } else {
+            String resolvedBase = (s3BaseUrl != null && !s3BaseUrl.isBlank())
+                    ? s3BaseUrl.trim()
+                    : "https://" + this.s3Bucket + ".s3." + s3Region + ".amazonaws.com";
+            this.s3BaseUrl = resolvedBase.replaceAll("/$", "");
+            this.s3Client = S3Client.builder()
+                    .region(Region.of(s3Region))
+                    .build();
+        }
+    }
+
+    private boolean isS3Enabled() {
+        return s3Client != null && !s3Bucket.isEmpty();
+    }
+
+    private String activeBaseUrl() {
+        return isS3Enabled() ? s3BaseUrl : publicBaseUrl;
     }
 
     public String store(MultipartFile file) {
@@ -104,8 +142,20 @@ public class ProductImageStorageService {
             if (!hasValidSignature(bytes, extension)) {
                 throw new InvalidProductImageException("이미지 파일 형식이 올바르지 않습니다.");
             }
-            Files.createDirectories(targetDir);
             String filename = UUID.randomUUID() + "." + extension;
+            if (isS3Enabled()) {
+                String key = toS3Key(urlPrefix, filename);
+                s3Client.putObject(
+                        PutObjectRequest.builder()
+                                .bucket(s3Bucket)
+                                .key(key)
+                                .contentType(contentType)
+                                .build(),
+                        RequestBody.fromBytes(bytes)
+                );
+                return s3BaseUrl + urlPrefix + filename;
+            }
+            Files.createDirectories(targetDir);
             Files.write(targetDir.resolve(filename), bytes);
             return publicBaseUrl + urlPrefix + filename;
         } catch (IOException e) {
@@ -116,17 +166,32 @@ public class ProductImageStorageService {
     public void deleteByUrl(String url) {
         if (url == null) return;
         Path baseDir;
+        String matchedPrefix;
         if (url.contains(PRODUCTS_PREFIX)) {
             baseDir = uploadDirectory;
+            matchedPrefix = PRODUCTS_PREFIX;
         } else if (url.contains(CUSTOM_KEYCAPS_PREFIX)) {
             baseDir = customKeycapDirectory;
+            matchedPrefix = CUSTOM_KEYCAPS_PREFIX;
         } else if (url.contains(REVIEWS_PREFIX)) {
             baseDir = reviewDirectory;
+            matchedPrefix = REVIEWS_PREFIX;
         } else {
             return;
         }
         String filename = url.substring(url.lastIndexOf('/') + 1);
         if (!filename.matches(UUID_IMAGE_PATTERN)) return;
+        if (isS3Enabled()) {
+            try {
+                s3Client.deleteObject(DeleteObjectRequest.builder()
+                                .bucket(s3Bucket)
+                                .key(toS3Key(matchedPrefix, filename))
+                        .build());
+                return;
+            } catch (S3Exception e) {
+                throw new IllegalStateException("기존 상품 이미지를 S3에서 삭제할 수 없습니다.", e);
+            }
+        }
         try {
             Path target = baseDir.resolve(filename).normalize();
             if (target.startsWith(baseDir)) {
@@ -141,6 +206,22 @@ public class ProductImageStorageService {
     public String normalizeAndVerifyReviewImageUrl(String rawUrl) {
         String filename = extractReviewFilename(rawUrl)
                 .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 리뷰 이미지 경로입니다."));
+        if (isS3Enabled()) {
+            try {
+                s3Client.headObject(HeadObjectRequest.builder()
+                        .bucket(s3Bucket)
+                        .key(toS3Key(REVIEWS_PREFIX, filename))
+                        .build());
+                return s3BaseUrl + REVIEWS_PREFIX + filename;
+            } catch (NoSuchKeyException e) {
+                throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
+            } catch (S3Exception e) {
+                if (e.statusCode() == 404) {
+                    throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
+                }
+                throw new IllegalStateException("리뷰 이미지 확인 중 S3 오류가 발생했습니다.", e);
+            }
+        }
         Path target = reviewDirectory.resolve(filename).normalize();
         if (!target.startsWith(reviewDirectory) || !Files.isRegularFile(target)) {
             throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
@@ -154,7 +235,7 @@ public class ProductImageStorageService {
             return Optional.empty();
         }
         String trimmed = rawUrl.trim();
-        String expectedFullPrefix = publicBaseUrl + REVIEWS_PREFIX;
+        String expectedFullPrefix = activeBaseUrl() + REVIEWS_PREFIX;
         String filename;
         if (trimmed.startsWith(expectedFullPrefix)) {
             filename = trimmed.substring(expectedFullPrefix.length());
@@ -171,7 +252,7 @@ public class ProductImageStorageService {
 
     /** 저장 파일명을 외부 접근용 리뷰 이미지 URL로 변환합니다. */
     public String reviewImageUrl(String filename) {
-        return publicBaseUrl + REVIEWS_PREFIX + filename;
+        return activeBaseUrl() + REVIEWS_PREFIX + filename;
     }
 
     public Path getUploadDirectory() {
@@ -217,5 +298,10 @@ public class ProductImageStorageService {
         }
         return bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
                 && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
+    }
+
+    private String toS3Key(String urlPrefix, String filename) {
+        String normalizedPrefix = urlPrefix.startsWith("/") ? urlPrefix.substring(1) : urlPrefix;
+        return normalizedPrefix + filename;
     }
 }
