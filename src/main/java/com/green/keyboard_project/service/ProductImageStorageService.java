@@ -181,15 +181,15 @@ public class ProductImageStorageService {
         }
         String filename = url.substring(url.lastIndexOf('/') + 1);
         if (!filename.matches(UUID_IMAGE_PATTERN)) return;
-        if (isS3Enabled()) {
+        if (isS3Url(url)) {
             try {
                 s3Client.deleteObject(DeleteObjectRequest.builder()
-                                .bucket(s3Bucket)
-                                .key(toS3Key(matchedPrefix, filename))
+                        .bucket(s3Bucket)
+                        .key(toS3Key(matchedPrefix, filename))
                         .build());
                 return;
             } catch (S3Exception e) {
-                throw new IllegalStateException("기존 상품 이미지를 S3에서 삭제할 수 없습니다.", e);
+                throw new IllegalStateException("기존 이미지를 S3에서 삭제할 수 없습니다.", e);
             }
         }
         try {
@@ -206,7 +206,7 @@ public class ProductImageStorageService {
     public String normalizeAndVerifyReviewImageUrl(String rawUrl) {
         String filename = extractReviewFilename(rawUrl)
                 .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 리뷰 이미지 경로입니다."));
-        if (isS3Enabled()) {
+        if (isS3Url(rawUrl.trim())) {
             try {
                 s3Client.headObject(HeadObjectRequest.builder()
                         .bucket(s3Bucket)
@@ -235,10 +235,11 @@ public class ProductImageStorageService {
             return Optional.empty();
         }
         String trimmed = rawUrl.trim();
-        String expectedFullPrefix = activeBaseUrl() + REVIEWS_PREFIX;
-        String filename;
-        if (trimmed.startsWith(expectedFullPrefix)) {
-            filename = trimmed.substring(expectedFullPrefix.length());
+        String filename = null;
+        if (isS3Enabled() && trimmed.startsWith(s3BaseUrl + REVIEWS_PREFIX)) {
+            filename = trimmed.substring((s3BaseUrl + REVIEWS_PREFIX).length());
+        } else if (trimmed.startsWith(publicBaseUrl + REVIEWS_PREFIX)) {
+            filename = trimmed.substring((publicBaseUrl + REVIEWS_PREFIX).length());
         } else if (trimmed.startsWith(REVIEWS_PREFIX)) {
             filename = trimmed.substring(REVIEWS_PREFIX.length());
         } else {
@@ -303,5 +304,9 @@ public class ProductImageStorageService {
     private String toS3Key(String urlPrefix, String filename) {
         String normalizedPrefix = urlPrefix.startsWith("/") ? urlPrefix.substring(1) : urlPrefix;
         return normalizedPrefix + filename;
+    }
+
+    private boolean isS3Url(String url) {
+        return isS3Enabled() && url != null && url.startsWith(s3BaseUrl + "/");
     }
 }
