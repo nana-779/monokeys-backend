@@ -1,13 +1,17 @@
 
 package com.green.keyboard_project.controller;
 
+import com.green.keyboard_project.config.kakao.KakaoClient;
+import com.green.keyboard_project.config.kakao.KakaoLoginException;
 import com.green.keyboard_project.dto.*;
 import com.green.keyboard_project.dto.auth.UserResponse;
+import com.green.keyboard_project.service.KakaoAuthService;
 import com.green.keyboard_project.service.UserService;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.security.AuthCookieFactory;
 
 import jakarta.validation.Valid;
+import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -15,18 +19,27 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Optional;
+
+@Slf4j
 @RestController
 public class UserController {
 
     private final UserService users;
     private final AuthCookieFactory cookies;
+    private final KakaoAuthService kakaoAuth;
+    private final KakaoClient kakaoClient;
 
     public UserController(
             UserService users,
-            AuthCookieFactory cookies
+            AuthCookieFactory cookies,
+            KakaoAuthService kakaoAuth,
+            KakaoClient kakaoClient
     ) {
         this.users = users;
         this.cookies = cookies;
+        this.kakaoAuth = kakaoAuth;
+        this.kakaoClient = kakaoClient;
     }
 
     // 회원가입
@@ -101,6 +114,34 @@ public class UserController {
                         HttpHeaders.SET_COOKIE,
                         cookies.expiredRefreshCookie().toString()
                 )
+                .body(ApiResponse.ok());
+    }
+
+    // 소셜(카카오) 회원 탈퇴: 비밀번호 대신 탈퇴 안내 동의를 받음 (AUTH-007)
+    @DeleteMapping("/api/users/me/social")
+    public ResponseEntity<ApiResponse<Void>> withdrawSocial(
+            @AuthenticationPrincipal Integer userId,
+            @CookieValue(name = AuthCookieFactory.ACCESS_COOKIE, required = false) String accessToken,
+            @Valid @RequestBody SocialWithdrawalRequest request
+    ) {
+        // 우리 쪽 탈퇴 처리 + 카카오 연결 정보 삭제 (한 트랜잭션)
+        Optional<String> kakaoUserId = kakaoAuth.withdraw(userId(userId), accessToken);
+
+        // 탈퇴가 확정된 뒤 카카오 연결 끊기 요청
+        // 연결 끊기가 실패해도(어드민 키 없음, 카카오 서버 응답 없음 등) 우리 쪽 탈퇴는 이미 끝났으므로 그대로 두고,
+        // 나중에 다시 요청할 수 있도록 카카오 회원번호를 로그에 남김 (자동 재시도는 이후 보완)
+        kakaoUserId.ifPresent(id -> {
+            try {
+                kakaoClient.unlink(id);
+            } catch (KakaoLoginException e) {
+                log.warn("카카오 연결 끊기 실패 (탈퇴는 완료, 카카오 회원번호={}): {}", id, e.getMessage());
+            }
+        });
+
+        // 탈퇴 성공 시 Access / Refresh 쿠키 만료
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, cookies.expiredAccessCookie().toString())
+                .header(HttpHeaders.SET_COOKIE, cookies.expiredRefreshCookie().toString())
                 .body(ApiResponse.ok());
     }
 

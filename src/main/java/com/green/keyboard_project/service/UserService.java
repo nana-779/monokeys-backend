@@ -129,6 +129,26 @@ public class UserService {
         if (!passwords.matches(password, user.getPassword())) {
             throw new AuthorizationFailureException("비밀번호가 일치하지 않습니다.");
         }
+        completeWithdrawal(user, auth, accessToken);
+    }
+
+    // 비밀번호가 없는 회원(카카오 등 소셜 회원) 탈퇴: 비밀번호 대신 안내 동의를 받고 탈퇴합니다. (AUTH-007)
+    // 비밀번호 회원이 이 경로로 비밀번호 확인 없이 탈퇴하지 못하도록 막습니다.
+    @Transactional
+    public void withdrawWithoutPassword(int userId, String accessToken) {
+        User user = users.findByIdForWithdrawal(userId).orElseThrow(UserService::inactive);
+        if (user.isDeleted()) { throw inactive(); }
+        WithdrawalAuth auth = authentication.getIfAvailable();
+        if (auth == null) { throw new InvalidStateException("회원 인증 연동을 사용할 수 없습니다."); }
+        if (auth.isPasswordMember(userId)) {
+            throw new AuthorizationFailureException("비밀번호를 확인한 뒤 탈퇴해 주세요.");
+        }
+        completeWithdrawal(user, auth, accessToken);
+    }
+
+    // 탈퇴 공통 처리: 본인 확인을 마친 회원의 개인정보를 지우고, 토큰을 무효화하고, 장바구니를 비웁니다.
+    // 일반 회원(비밀번호 확인)과 소셜 회원(안내 동의) 탈퇴가 같이 사용합니다. 본인 확인은 호출하는 쪽에서 끝내야 합니다.
+    private void completeWithdrawal(User user, WithdrawalAuth auth, String accessToken) {
         // 32자리 무작위 식별자와 도메인을 합쳐 users.email의 50자 한도를 지킵니다.
         user.setEmail("w-" + UUID.randomUUID().toString().replace("-", "") + "@account.invalid");
         user.setPassword(passwords.encode(UUID.randomUUID().toString()));
@@ -137,7 +157,7 @@ public class UserService {
         user.setDeleted(true);
         user.setDeletedAt(now());
         user.setUpdatedAt(user.getDeletedAt());
-        auth.revokeRefreshTokens(userId);
+        auth.revokeRefreshTokens(user.getUserId());
         auth.blacklistAccessToken(accessToken);
 
         if (cartItemRepository != null) {
@@ -151,8 +171,30 @@ public class UserService {
     public UserResponse updateProfile(int userId, ProfileUpdateRequest request) {
         User user = users.findById(userId).orElseThrow(UserService::inactive);
         if (user.isDeleted()) { throw inactive(); }
-        Address address = addresses.findByUser_UserIdAndIsDefaultTrue(userId)
-            .orElseThrow(() -> new ResourceNotFoundException("기본 배송지를 찾을 수 없습니다."));
+        Address address = addresses.findByUser_UserIdAndIsDefaultTrue(userId).orElse(null);
+
+        // 우리 서비스는 회원 주소를 별도로 두지 않고 address 테이블의 기본 배송지(is_default)로 통합 관리합니다.
+        // 카카오 회원은 가입 시 주소를 받지 않아 기본 배송지 데이터가 없으므로,
+        // 회원정보 수정에서 처음 주소를 입력·저장할 때 기본 배송지로 새로 등록합니다. (AUTH-007, 이전엔 404)
+        if (address == null) {
+            LocalDateTime time = now();
+            user.setName(request.name());
+            user.setPhoneNumber(request.phoneNumber());
+            user.setUpdatedAt(time);
+            address = new Address();
+            address.setUser(user);
+            address.setAddressAlias("기본");
+            address.setRecipientName(request.name());
+            address.setRecipientPhone(request.phoneNumber());
+            address.setPostalCode(request.postalCode());
+            address.setRoadAddress(request.address());
+            address.setDetailAddress(request.detailAddress());
+            address.setDefault(true);
+            address.setCreatedAt(time);
+            address.setUpdatedAt(time);
+            addresses.saveAndFlush(address);
+            return UserResponse.from(user, address);
+        }
 
         // 바뀐 값이 없으면 저장하지 않고 수정 일시도 그대로 둡니다.
         boolean changed = !Objects.equals(request.name(), user.getName())
