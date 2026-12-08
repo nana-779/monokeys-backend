@@ -1,5 +1,6 @@
 package com.green.keyboard_project.service;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.green.keyboard_project.dto.cart.CartAddRequest;
@@ -552,9 +553,9 @@ public class CartService {
         if (trimmed.length() > MAX_CUSTOM_DESIGN_DATA_LENGTH) {
             throw new InvalidStateException("커스텀 디자인 데이터는 " + MAX_CUSTOM_DESIGN_DATA_LENGTH + "자를 초과할 수 없습니다.");
         }
-        try {
-            JsonNode parsed = objectMapper.readTree(trimmed);
-            if (parsed == null || !parsed.isObject()) {
+        try (JsonParser parser = objectMapper.getFactory().createParser(trimmed)) {
+            JsonNode parsed = objectMapper.readTree(parser);
+            if (parsed == null || !parsed.isObject() || parser.nextToken() != null) {
                 throw new InvalidStateException("커스텀 디자인 데이터 형식이 올바르지 않습니다.");
             }
         } catch (InvalidStateException e) {

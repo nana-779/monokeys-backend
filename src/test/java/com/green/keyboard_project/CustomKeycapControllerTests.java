@@ -332,6 +332,20 @@ class CustomKeycapControllerTests {
                                 Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", "[1,2,3]"))))
                 .andExpect(status().isBadRequest());
 
+        mvc.perform(post("/api/cart")
+                        .cookie(ownerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", "{\"keyType\":\"R1\"} garbage"))))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/cart")
+                        .cookie(ownerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", "{\"keyType\":\"R1\"}{\"extra\":1}"))))
+                .andExpect(status().isBadRequest());
+
         // 업로더 본인은 정상 삭제 가능
         mvc.perform(delete("/api/custom-keycaps/images")
                         .param("imageUrl", uploadedUrl)
