@@ -553,6 +553,46 @@ class ReviewIntegrationTests {
     }
 
     @Test
+    void rejectsDeletingOrAttachingAnotherUsersUnreferencedTempImage() throws Exception {
+        User owner = createUser("임시업로더");
+        User attacker = createUser("임시탈취자");
+        Cookie ownerCookie = authCookie(owner);
+        Cookie attackerCookie = authCookie(attacker);
+        Product product = createProduct(housingCategory, "임시 이미지 검증 하우징");
+
+        Order attackerOrder = createOrder(attacker, Order.OrderStatusType.CONFIRMED, OrderDelivery.DeliveryStatusType.DELIVERED, now().minusDays(2));
+        OrderItem attackerItem = createProductOrderItem(attackerOrder, product, null, 90_000, 1);
+
+        String tempImageUrl = uploadPng(ownerCookie, "temp-only.png");
+        assertThat(reviewDirFileCount()).isEqualTo(1);
+
+        // 타인이 미참조 임시 리뷰 이미지 삭제 시도 -> 403 차단, 파일 보존
+        mvc.perform(delete("/api/reviews/images")
+                        .param("imageUrl", tempImageUrl)
+                        .cookie(attackerCookie))
+                .andExpect(status().isForbidden());
+        assertThat(reviewDirFileCount()).isEqualTo(1);
+
+        // 타인이 미참조 임시 리뷰 이미지를 자기 리뷰에 첨부 시도 -> 403 차단
+        mvc.perform(post("/api/reviews")
+                        .cookie(attackerCookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(new CreatePayload(
+                                attackerItem.getOrderItemId(), 5, "타인이 올린 임시 사진을 내 리뷰에 첨부 시도합니다.", List.of(tempImageUrl)
+                        ))))
+                .andExpect(status().isForbidden());
+        assertThat(reviewDirFileCount()).isEqualTo(1);
+
+        // 원작성자는 정상 삭제 가능
+        mvc.perform(delete("/api/reviews/images")
+                        .param("imageUrl", tempImageUrl)
+                        .cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value(true));
+        assertThat(reviewDirFileCount()).isZero();
+    }
+
+    @Test
     void enforcesContentLengthRangeAndAntiSpamNormalization() throws Exception {
         User owner = createUser("최도배방지");
         Cookie ownerCookie = authCookie(owner);

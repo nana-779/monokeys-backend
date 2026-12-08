@@ -42,10 +42,10 @@ public class CustomKeycapImageCleanupService {
     private boolean cleanupEnabled = true;
 
     /**
-     * 장바구니(cart_item.custom_design_data)에 참조되지 않은 커스텀 키캡 이미지를 즉시 삭제합니다.
+     * 장바구니(cart_item.custom_design_data)에 참조되지 않고 본인이 업로드한 커스텀 키캡 이미지를 즉시 삭제합니다.
      */
     @Transactional(readOnly = true)
-    public boolean deleteIfUnreferenced(String imageUrl) {
+    public boolean deleteIfUnreferenced(int userId, String imageUrl) {
         Optional<String> filenameOpt = extractCustomKeycapFilename(imageUrl);
         if (filenameOpt.isEmpty()) {
             return false;
@@ -54,27 +54,11 @@ public class CustomKeycapImageCleanupService {
         if (isReferenced(filename)) {
             return false;
         }
-        if (imageStorageService.isS3StorageEnabled()) {
-            try {
-                if (imageUrl != null && imageUrl.contains(CUSTOM_KEYCAPS_PREFIX)) {
-                    imageStorageService.deleteByUrl(imageUrl);
-                    return true;
-                }
-                return false;
-            } catch (RuntimeException e) {
-                throw new IllegalStateException("커스텀 키캡 이미지를 삭제할 수 없습니다.", e);
-            }
-        }
-        Path baseDir = imageStorageService.getCustomKeycapDirectory().toAbsolutePath().normalize();
-        Path target = baseDir.resolve(filename).normalize();
-        if (!target.startsWith(baseDir)) {
+        if (!imageStorageService.assertTempImageOwnedByIfPresent(CUSTOM_KEYCAPS_PREFIX, filename, imageUrl, userId)) {
             return false;
         }
-        try {
-            return Files.deleteIfExists(target);
-        } catch (IOException e) {
-            throw new IllegalStateException("커스텀 키캡 이미지를 삭제할 수 없습니다.", e);
-        }
+        imageStorageService.deleteByUrl(imageStorageService.customKeycapImageUrl(filename));
+        return true;
     }
 
     /**
@@ -119,6 +103,7 @@ public class CustomKeycapImageCleanupService {
                     continue;
                 }
                 if (Files.deleteIfExists(file)) {
+                    imageStorageService.deleteCustomKeycapOwnerMetadata(filename);
                     deletedCount++;
                 }
             }

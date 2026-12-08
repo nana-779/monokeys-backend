@@ -287,6 +287,62 @@ class CustomKeycapControllerTests {
         assertThat(Files.exists(productImage)).isTrue();
     }
 
+    @Test
+    void rejectsOtherUsersTempImageDeletionAndInvalidCustomDesignData() throws Exception {
+        Cookie[] ownerCookies = signupAndLogin("keycap-owner@example.com");
+        Cookie[] attackerCookies = signupAndLogin("keycap-attacker@example.com");
+        byte[] pngHeader = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00};
+
+        String uploadedRes = mvc.perform(multipart("/api/custom-keycaps/images")
+                        .file(new MockMultipartFile("image", "temp.png", "image/png", pngHeader))
+                        .cookie(ownerCookies))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String uploadedUrl = objectMapper.readTree(uploadedRes).path("data").path("imageUrl").asText();
+
+        // 타인이 미참조 임시 이미지를 삭제하려 하면 403으로 차단되고 파일이 유지된다
+        mvc.perform(delete("/api/custom-keycaps/images")
+                        .param("imageUrl", uploadedUrl)
+                        .cookie(attackerCookies))
+                .andExpect(status().isForbidden());
+        try (var stream = Files.list(tempUploadRoot.resolve("custom-keycaps"))) {
+            assertThat(stream.count()).isEqualTo(1);
+        }
+
+        // 최대 길이 초과 및 JSON 객체가 아닌 customDesignData 차단 확인
+        String oversizedDesign = "{\"customText\":\"" + "A".repeat(8001) + "\"}";
+        mvc.perform(post("/api/cart")
+                        .cookie(ownerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", oversizedDesign))))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/cart")
+                        .cookie(ownerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", "not-valid-json"))))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/cart")
+                        .cookie(ownerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", "[1,2,3]"))))
+                .andExpect(status().isBadRequest());
+
+        // 업로더 본인은 정상 삭제 가능
+        mvc.perform(delete("/api/custom-keycaps/images")
+                        .param("imageUrl", uploadedUrl)
+                        .cookie(ownerCookies))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value(true));
+        try (var stream = Files.list(tempUploadRoot.resolve("custom-keycaps"))) {
+            assertThat(stream.count()).isZero();
+        }
+    }
+
     private Cookie[] signupAndLogin(String email) throws Exception {
         String verificationToken = issueSignupToken(email);
         mvc.perform(post("/api/users/signup")

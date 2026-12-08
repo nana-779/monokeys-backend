@@ -41,6 +41,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class CartService {
 
+    private static final int MAX_CUSTOM_DESIGN_DATA_LENGTH = 8_000;
+
     private final CartItemRepository cartItemRepository;
     private final UserRepository userRepository;
     private final ProductRepository productRepository;
@@ -164,8 +166,7 @@ public class CartService {
             Product product = findProduct(request.getProductId());
             validateOnSale(product);
 
-            String requestDesign = (request.getCustomDesignData() != null && !request.getCustomDesignData().isBlank())
-                    ? request.getCustomDesignData().trim() : null;
+            String requestDesign = normalizeAndValidateCustomDesignData(request.getCustomDesignData());
 
             // 1. 이미 로드한 스냅샷에서 동일 상품 행 추출
             Optional<CartItem> existingItem = snapshot.items().stream()
@@ -541,6 +542,27 @@ public class CartService {
                 item.getQuantity(),
                 parts
         );
+    }
+
+    private String normalizeAndValidateCustomDesignData(String rawDesignData) {
+        if (rawDesignData == null || rawDesignData.isBlank()) {
+            return null;
+        }
+        String trimmed = rawDesignData.trim();
+        if (trimmed.length() > MAX_CUSTOM_DESIGN_DATA_LENGTH) {
+            throw new InvalidStateException("커스텀 디자인 데이터는 " + MAX_CUSTOM_DESIGN_DATA_LENGTH + "자를 초과할 수 없습니다.");
+        }
+        try {
+            JsonNode parsed = objectMapper.readTree(trimmed);
+            if (parsed == null || !parsed.isObject()) {
+                throw new InvalidStateException("커스텀 디자인 데이터 형식이 올바르지 않습니다.");
+            }
+        } catch (InvalidStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new InvalidStateException("커스텀 디자인 데이터 형식이 올바르지 않습니다.");
+        }
+        return trimmed;
     }
 
     private void validateBuildOwner(User owner, int userId, String message) {

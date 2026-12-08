@@ -73,21 +73,25 @@ public class ReviewService {
     /** 리뷰 첨부 이미지를 저장합니다. */
     @Transactional(readOnly = true)
     public ReviewImageUploadResponse uploadImage(Integer userId, MultipartFile image) {
-        requireActiveUser(userId);
-        String imageUrl = imageStorageService.storeReviewImage(image);
+        User actor = requireActiveUser(userId);
+        String imageUrl = imageStorageService.storeReviewImage(image, actor.getUserId());
         return new ReviewImageUploadResponse(imageUrl);
     }
 
     /** 작성·수정 중 취소로 리뷰에 연결되지 않은 고아 리뷰 이미지를 삭제합니다. */
     @Transactional(readOnly = true)
     public boolean deleteUnreferencedImage(Integer userId, String imageUrl) {
-        requireActiveUser(userId);
+        User actor = requireActiveUser(userId);
         Optional<String> filenameOpt = imageStorageService.extractReviewFilename(imageUrl);
         if (filenameOpt.isEmpty()) {
             return false;
         }
-        String normalizedUrl = imageStorageService.reviewImageUrl(filenameOpt.get());
+        String filename = filenameOpt.get();
+        String normalizedUrl = imageStorageService.reviewImageUrl(filename);
         if (reviewImageRepository.existsByImageUrl(normalizedUrl)) {
+            return false;
+        }
+        if (!imageStorageService.assertTempImageOwnedByIfPresent("/uploads/reviews/", filename, imageUrl, actor.getUserId())) {
             return false;
         }
         imageStorageService.deleteByUrl(normalizedUrl);
@@ -118,7 +122,7 @@ public class ReviewService {
         });
 
         String content = normalizeContent(request.getContent());
-        List<String> resolvedUrls = resolveImageUrls(request.getImageUrls(), Map.of());
+        List<String> resolvedUrls = resolveImageUrls(author.getUserId(), request.getImageUrls(), Map.of());
         LocalDateTime now = now();
 
         Review review = new Review();
@@ -172,7 +176,7 @@ public class ReviewService {
                 String normalized = canonicalOrRaw(existing.getImageUrl());
                 existingUrlByNormalized.put(normalized, existing.getImageUrl());
             }
-            List<String> resolvedUrls = resolveImageUrls(request.getImageUrls(), existingUrlByNormalized);
+            List<String> resolvedUrls = resolveImageUrls(user.getUserId(), request.getImageUrls(), existingUrlByNormalized);
 
             reviewImageRepository.deleteAllByReviewId(reviewId);
             finalImages = saveReviewImages(review, resolvedUrls);
@@ -588,7 +592,7 @@ public class ReviewService {
         return trimmed;
     }
 
-    private List<String> resolveImageUrls(List<String> rawUrls, Map<String, String> existingUrlByNormalized) {
+    private List<String> resolveImageUrls(int userId, List<String> rawUrls, Map<String, String> existingUrlByNormalized) {
         if (rawUrls == null || rawUrls.isEmpty()) {
             return List.of();
         }
@@ -607,6 +611,9 @@ public class ReviewService {
                 if (isImageReferenced(verifiedUrl)) {
                     throw new InvalidProductImageException("이미 다른 리뷰에서 사용 중인 이미지입니다.");
                 }
+                String filename = imageStorageService.extractReviewFilename(verifiedUrl)
+                        .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 리뷰 이미지 경로입니다."));
+                imageStorageService.assertTempImageOwnedByIfPresent("/uploads/reviews/", filename, verifiedUrl, userId);
             }
             if (seen.add(verifiedUrl)) {
                 resolved.add(verifiedUrl);

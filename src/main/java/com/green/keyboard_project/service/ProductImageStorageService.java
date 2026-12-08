@@ -1,5 +1,6 @@
 package com.green.keyboard_project.service;
 
+import com.green.keyboard_project.exceptions.AuthorizationFailureException;
 import com.green.keyboard_project.exceptions.InvalidProductImageException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,6 +24,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -98,28 +100,31 @@ public class ProductImageStorageService {
                 uploadDirectory,
                 PRODUCTS_PREFIX,
                 PRODUCT_MAX_SIZE,
-                "이미지 용량은 5MB 이하만 업로드할 수 있습니다."
+                "이미지 용량은 5MB 이하만 업로드할 수 있습니다.",
+                null
         );
     }
 
-    public String storeCustomKeycap(MultipartFile file) {
+    public String storeCustomKeycap(MultipartFile file, int uploaderUserId) {
         return storeInto(
                 file,
                 customKeycapDirectory,
                 CUSTOM_KEYCAPS_PREFIX,
                 CUSTOM_KEYCAP_MAX_SIZE,
-                "커스텀 키캡 이미지는 10MB 이하만 업로드할 수 있습니다."
+                "커스텀 키캡 이미지는 10MB 이하만 업로드할 수 있습니다.",
+                uploaderUserId
         );
     }
 
     /** 리뷰 첨부 이미지를 저장하고 공개 URL을 반환합니다. */
-    public String storeReviewImage(MultipartFile file) {
+    public String storeReviewImage(MultipartFile file, int uploaderUserId) {
         return storeInto(
                 file,
                 reviewDirectory,
                 REVIEWS_PREFIX,
                 REVIEW_MAX_SIZE,
-                "리뷰 이미지는 5MB 이하만 업로드할 수 있습니다."
+                "리뷰 이미지는 5MB 이하만 업로드할 수 있습니다.",
+                uploaderUserId
         );
     }
 
@@ -128,7 +133,8 @@ public class ProductImageStorageService {
             Path targetDir,
             String urlPrefix,
             long maxSizeBytes,
-            String tooLargeMessage
+            String tooLargeMessage,
+            Integer uploaderUserId
     ) {
         if (file == null || file.isEmpty()) {
             throw new InvalidProductImageException("업로드할 이미지 파일이 비어 있습니다.");
@@ -154,15 +160,15 @@ public class ProductImageStorageService {
                         ? "private, max-age=2592000"
                         : "public, max-age=2592000";
                 try {
-                    s3Client.putObject(
-                            PutObjectRequest.builder()
-                                    .bucket(s3Bucket)
-                                    .key(key)
-                                    .contentType(canonicalMime)
-                                    .cacheControl(cacheControl)
-                                    .build(),
-                            RequestBody.fromBytes(bytes)
-                    );
+                    PutObjectRequest.Builder putBuilder = PutObjectRequest.builder()
+                            .bucket(s3Bucket)
+                            .key(key)
+                            .contentType(canonicalMime)
+                            .cacheControl(cacheControl);
+                    if (uploaderUserId != null) {
+                        putBuilder.metadata(Map.of("uploader-user-id", String.valueOf(uploaderUserId)));
+                    }
+                    s3Client.putObject(putBuilder.build(), RequestBody.fromBytes(bytes));
                     return s3BaseUrl + urlPrefix + filename;
                 } catch (SdkException e) {
                     throw new IllegalStateException("이미지를 S3에 저장할 수 없습니다.", e);
@@ -170,6 +176,11 @@ public class ProductImageStorageService {
             }
             Files.createDirectories(targetDir);
             Files.write(targetDir.resolve(filename), bytes);
+            if (uploaderUserId != null) {
+                Path ownerFile = ownerMetadataFile(targetDir, filename);
+                Files.createDirectories(ownerFile.getParent());
+                Files.writeString(ownerFile, String.valueOf(uploaderUserId));
+            }
             return publicBaseUrl + urlPrefix + filename;
         } catch (IOException e) {
             throw new IllegalStateException("이미지를 저장할 수 없습니다.", e);
@@ -210,9 +221,93 @@ public class ProductImageStorageService {
             if (target.startsWith(baseDir)) {
                 Files.deleteIfExists(target);
             }
+            Files.deleteIfExists(ownerMetadataFile(baseDir, filename));
         } catch (IOException e) {
             throw new IllegalStateException("기존 이미지를 삭제할 수 없습니다.", e);
         }
+    }
+
+    /**
+     * 임시 업로드 이미지(커스텀 키캡·리뷰)가 실제로 존재할 경우 업로더가 요청자와 일치하는지 검증합니다.
+     * 파일이 없으면 false를 반환하고, 존재하지만 업로더가 다르거나 소유자 정보가 없으면 403 예외를 발생시킵니다.
+     */
+    public boolean assertTempImageOwnedByIfPresent(String urlPrefix, String filename, String rawUrl, int userId) {
+        Path baseDir = directoryForPrefix(urlPrefix);
+        if (baseDir == null || filename == null || !filename.matches(UUID_IMAGE_PATTERN)) {
+            return false;
+        }
+        String trimmedUrl = rawUrl == null ? "" : rawUrl.trim();
+        if (isS3Url(trimmedUrl) || (isS3Enabled() && trimmedUrl.startsWith(urlPrefix))) {
+            try {
+                var head = s3Client.headObject(HeadObjectRequest.builder()
+                        .bucket(s3Bucket)
+                        .key(toS3Key(urlPrefix, filename))
+                        .build());
+                String owner = head.metadata().get("uploader-user-id");
+                if (!String.valueOf(userId).equals(owner)) {
+                    throw new AuthorizationFailureException("본인이 업로드한 이미지만 삭제하거나 사용할 수 있습니다.");
+                }
+                return true;
+            } catch (NoSuchKeyException e) {
+                return false;
+            } catch (S3Exception e) {
+                if (e.statusCode() == 404) {
+                    return false;
+                }
+                throw new IllegalStateException("업로드 이미지 소유자 확인 중 S3 오류가 발생했습니다.", e);
+            } catch (SdkException e) {
+                throw new IllegalStateException("업로드 이미지 소유자 확인 중 S3 오류가 발생했습니다.", e);
+            }
+        }
+        Path target = baseDir.resolve(filename).normalize();
+        if (!target.startsWith(baseDir) || !Files.isRegularFile(target)) {
+            return false;
+        }
+        Path ownerFile = ownerMetadataFile(baseDir, filename);
+        String owner = null;
+        if (Files.isRegularFile(ownerFile)) {
+            try {
+                owner = Files.readString(ownerFile).trim();
+            } catch (IOException e) {
+                throw new IllegalStateException("업로드 이미지 소유자 정보를 읽을 수 없습니다.", e);
+            }
+        }
+        if (!String.valueOf(userId).equals(owner)) {
+            throw new AuthorizationFailureException("본인이 업로드한 이미지만 삭제하거나 사용할 수 있습니다.");
+        }
+        return true;
+    }
+
+    public String customKeycapImageUrl(String filename) {
+        return activeBaseUrl() + CUSTOM_KEYCAPS_PREFIX + filename;
+    }
+
+    public void deleteCustomKeycapOwnerMetadata(String filename) {
+        if (filename == null || !filename.matches(UUID_IMAGE_PATTERN)) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(ownerMetadataFile(customKeycapDirectory, filename));
+        } catch (IOException ignored) {
+        }
+    }
+
+    private Path directoryForPrefix(String urlPrefix) {
+        if (CUSTOM_KEYCAPS_PREFIX.equals(urlPrefix)) {
+            return customKeycapDirectory;
+        }
+        if (REVIEWS_PREFIX.equals(urlPrefix)) {
+            return reviewDirectory;
+        }
+        if (PRODUCTS_PREFIX.equals(urlPrefix)) {
+            return uploadDirectory;
+        }
+        return null;
+    }
+
+    private Path ownerMetadataFile(Path targetDir, String filename) {
+        String folderName = targetDir.getFileName() != null ? targetDir.getFileName().toString() : "uploads";
+        return targetDir.resolveSibling(".upload-owners").resolve(folderName).resolve(filename).normalize();
     }
 
     /** 업로드된 리뷰 이미지 URL의 형식과 실제 파일 존재 여부를 검증하고 정규화 URL을 반환합니다. */
