@@ -19,4 +19,10 @@ public record LoginRequest(
         return password == null || password.isBlank()
                 || password.getBytes(StandardCharsets.UTF_8).length <= 72;
     }
+
+    // record 기본 toString은 비밀번호를 그대로 출력하므로, 로그에 찍혀도 값이 보이지 않게 가림
+    @Override
+    public String toString() {
+        return "LoginRequest[redacted]";
+    }
 }
