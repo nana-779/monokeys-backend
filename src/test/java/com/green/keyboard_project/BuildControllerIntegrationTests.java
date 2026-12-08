@@ -413,6 +413,27 @@ class BuildControllerIntegrationTests {
         mvc.perform(post("/api/cart").cookie(otherCookies).contentType("application/json")
                         .content("{\"manualBuildId\":" + orphanBuild.getManualBuildId() + ",\"quantity\":1}"))
                 .andExpect(status().isBadRequest());
+
+        // 이미 장바구니에 남아 있던 user=null 빌드의 수량 변경과 주문 생성도 차단한다
+        User otherUser = userRepository.findByEmail("other@example.com").orElseThrow();
+        CartItem legacyOrphanCartItem = new CartItem();
+        legacyOrphanCartItem.setUser(otherUser);
+        legacyOrphanCartItem.setManualBuild(orphanBuild);
+        legacyOrphanCartItem.setQuantity(1);
+        legacyOrphanCartItem.setCreatedAt(LocalDateTime.now());
+        legacyOrphanCartItem.setUpdatedAt(LocalDateTime.now());
+        legacyOrphanCartItem = cartItemRepository.saveAndFlush(legacyOrphanCartItem);
+        final int legacyOrphanCartItemId = legacyOrphanCartItem.getCartItemId();
+
+        mvc.perform(patch("/api/cart/" + legacyOrphanCartItemId)
+                        .cookie(otherCookies)
+                        .contentType("application/json")
+                        .content("{\"quantity\":2}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("본인이 생성한 커스텀 빌드만 수량을 변경할 수 있습니다."));
+        assertThatThrownBy(() -> cartService.resolveCartItemsForOrder(otherUser.getUserId(), List.of(legacyOrphanCartItemId)))
+                .isInstanceOf(InvalidStateException.class)
+                .hasMessage("본인이 생성한 커스텀 빌드만 주문할 수 있습니다.");
     }
 
     private Category saveCategory(String id, Category parent, String name, int order) {

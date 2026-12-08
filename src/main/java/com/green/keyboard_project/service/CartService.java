@@ -126,9 +126,7 @@ public class CartService {
             ManualBuild manualBuild = manualBuildRepository.findById(request.getManualBuildId())
                     .orElseThrow(() -> new ResourceNotFoundException("커스텀 빌드를 찾을 수 없습니다."));
 
-            if (manualBuild.getUser() == null || manualBuild.getUser().getUserId() != user.getUserId()) {
-                throw new InvalidStateException("본인이 생성한 커스텀 빌드만 장바구니에 담을 수 있습니다.");
-            }
+            validateBuildOwner(manualBuild.getUser(), user.getUserId(), "본인이 생성한 커스텀 빌드만 장바구니에 담을 수 있습니다.");
 
             Optional<CartItem> existing = snapshot.items().stream()
                     .filter(i -> i.getManualBuild() != null
@@ -147,9 +145,7 @@ public class CartService {
             AutoBuild autoBuild = autoBuildRepository.findById(request.getAutoBuildId())
                     .orElseThrow(() -> new ResourceNotFoundException("추천 빌드를 찾을 수 없습니다."));
 
-            if (autoBuild.getUser() == null || autoBuild.getUser().getUserId() != user.getUserId()) {
-                throw new InvalidStateException("본인이 생성한 커스텀 빌드만 장바구니에 담을 수 있습니다.");
-            }
+            validateBuildOwner(autoBuild.getUser(), user.getUserId(), "본인이 생성한 커스텀 빌드만 장바구니에 담을 수 있습니다.");
 
             Optional<CartItem> existing = snapshot.items().stream()
                     .filter(i -> i.getAutoBuild() != null
@@ -242,6 +238,10 @@ public class CartService {
         }
         // 커스텀 키보드(수동/자동) 수량 변경 검증
         else if (item.getManualBuild() != null || item.getAutoBuild() != null) {
+            User owner = item.getManualBuild() != null
+                    ? item.getManualBuild().getUser()
+                    : item.getAutoBuild().getUser();
+            validateBuildOwner(owner, userId, "본인이 생성한 커스텀 빌드만 수량을 변경할 수 있습니다.");
             List<Product> parts = snapshot.partsOf(item);
             int availableStock = snapshot.availableBuildStock(parts, item);
             validateRequestedCartQuantity(quantity, availableStock, "부품 재고가 모두 소진되었습니다.");
@@ -511,9 +511,7 @@ public class CartService {
             Map<Integer, Integer> requiredByProductId,
             Map<Integer, Product> productCache
     ) {
-        if (owner != null && owner.getUserId() != userId) {
-            throw new InvalidStateException("본인이 생성한 커스텀 빌드만 주문할 수 있습니다.");
-        }
+        validateBuildOwner(owner, userId, "본인이 생성한 커스텀 빌드만 주문할 수 있습니다.");
         List<Product> parts = entries.stream()
                 .map(BuildPartEntry::product)
                 .filter(Objects::nonNull)
@@ -543,6 +541,12 @@ public class CartService {
                 item.getQuantity(),
                 parts
         );
+    }
+
+    private void validateBuildOwner(User owner, int userId, String message) {
+        if (owner == null || owner.getUserId() != userId) {
+            throw new InvalidStateException(message);
+        }
     }
 
     private Map<Integer, List<BuildPartEntry>> loadManualPartsByBuildIds(Collection<Integer> buildIds) {
