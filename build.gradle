@@ -54,3 +54,13 @@ dependencies {
 tasks.named('test') {
 	useJUnitPlatform()
 }
+
+tasks.named('bootJar') {
+	// 배포용 JAR에는 로컬 전용/비밀 설정 파일을 넣지 않음
+	exclude '**/application-secret.properties', '**/application-local.properties'
+}
+
+tasks.named('jar') {
+	// 실행 불가능한 plain.jar는 사용하지 않으므로 생성하지 않음
+	enabled = false
+}
