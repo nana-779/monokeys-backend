@@ -46,12 +46,15 @@ class AdminCorsAndSwaggerSecurityTests {
     @Test
     void restrictsSwaggerEndpointsToAdminByDefault() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isUnauthorized());
         mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isUnauthorized());
 
         mvc.perform(get("/v3/api-docs").cookie(userCookie)).andExpect(status().isForbidden());
+        mvc.perform(get("/v3/api-docs.yaml").cookie(userCookie)).andExpect(status().isForbidden());
         mvc.perform(get("/swagger-ui/index.html").cookie(userCookie)).andExpect(status().isForbidden());
 
         mvc.perform(get("/v3/api-docs").cookie(adminCookie)).andExpect(status().isOk());
+        mvc.perform(get("/v3/api-docs.yaml").cookie(adminCookie)).andExpect(status().isOk());
         mvc.perform(get("/swagger-ui/index.html").cookie(adminCookie)).andExpect(status().isOk());
     }
 

@@ -110,7 +110,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/products/**", "/uploads/**").permitAll()
                         // Swagger 문서는 로컬 개발(app.swagger.public-enabled=true)에서만 공개하고, 기본(운영) 환경에서는 ADMIN만 접근 허용
-                        .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**", "/swagger-resources/**")
+                        .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs", "/v3/api-docs.yaml", "/v3/api-docs/**", "/swagger-resources/**")
                         .access((authentication, context) -> swaggerPublicEnabled
                                 ? new AuthorizationDecision(true)
                                 : AuthorityAuthorizationManager.<RequestAuthorizationContext>hasRole("ADMIN").authorize(authentication, context))
