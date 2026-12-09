@@ -34,23 +34,30 @@ public class UserService {
     private final PasswordEncoder passwords;
     private final CartItemRepository cartItemRepository;
     private final EmailVerificationService emailVerification;
+    private final LoginAttemptService loginAttempts;
+
+    // 비밀번호 확인이 잠겼을 때 429 응답에 담을 문구
+    public static final String PASSWORD_CONFIRM_LOCKED_MESSAGE =
+        "비밀번호 확인 시도가 너무 많습니다. 5분 후 다시 시도해 주세요.";
 
     @Autowired
     public UserService(UserRepository users, AddressRepository addresses,
                        ObjectProvider<WithdrawalAuth> authentication, PasswordEncoder passwords,
-                       CartItemRepository cartItemRepository, EmailVerificationService emailVerification) {
+                       CartItemRepository cartItemRepository, EmailVerificationService emailVerification,
+                       LoginAttemptService loginAttempts) {
         this.users = users;
         this.addresses = addresses;
         this.authentication = authentication;
         this.passwords = passwords;
         this.cartItemRepository = cartItemRepository;
         this.emailVerification = emailVerification;
+        this.loginAttempts = loginAttempts;
     }
 
     // 기존 테스트 코드 호환용 보조 생성자
     public UserService(UserRepository users, AddressRepository addresses,
                        ObjectProvider<WithdrawalAuth> authentication, PasswordEncoder passwords) {
-        this(users, addresses, authentication, passwords, null, null);
+        this(users, addresses, authentication, passwords, null, null, new LoginAttemptService());
     }
 
     private static LocalDateTime now() { return LocalDateTime.now(ZoneId.of("Asia/Seoul")); }
@@ -112,7 +119,7 @@ public class UserService {
     public boolean verifyPassword(int userId, String password) {
         User user = users.findById(userId).orElseThrow(UserService::inactive);
         requirePasswordMember(user);
-        return passwords.matches(password, user.getPassword());
+        return matchesCurrentPassword(user, password);
     }
 
     // 기존 호출(테스트 등) 호환용: 토큰 없이 부르면 블랙리스트 등록은 건너뜁니다.
@@ -126,7 +133,7 @@ public class UserService {
     public void withdraw(int userId, String password, String accessToken) {
         User user = users.findByIdForWithdrawal(userId).orElseThrow(UserService::inactive);
         WithdrawalAuth auth = requirePasswordMember(user);
-        if (!passwords.matches(password, user.getPassword())) {
+        if (!matchesCurrentPassword(user, password)) {
             throw new AuthorizationFailureException("비밀번호가 일치하지 않습니다.");
         }
         completeWithdrawal(user, auth, accessToken);
@@ -224,13 +231,35 @@ public class UserService {
     public void changePassword(int userId, PasswordChangeRequest request, String accessToken) {
         User user = users.findById(userId).orElseThrow(UserService::inactive);
         WithdrawalAuth auth = requirePasswordMember(user);
-        if (!passwords.matches(request.currentPassword(), user.getPassword())) {
+        if (!matchesCurrentPassword(user, request.currentPassword())) {
             throw new AuthorizationFailureException("현재 비밀번호가 일치하지 않습니다.");
         }
         user.setPassword(passwords.encode(request.newPassword()));
         user.setUpdatedAt(now());
         auth.revokeRefreshTokens(userId);
         auth.blacklistAccessToken(accessToken);
+    }
+
+    // 로그인한 상태에서 현재 비밀번호를 확인하는 세 곳(탈퇴 전 재확인·탈퇴·비밀번호 변경)이 같이 쓰는 확인 메서드
+    // 세션을 훔친 사람이 비밀번호를 계속 넣어 보며 맞히지 못하게, 로그인과 같은 실패 횟수 제한을 적용합니다.
+    // - 세 곳이 회원 번호 하나로 횟수를 같이 셈 (기능을 바꿔 가며 5번씩 시도하는 것 방지)
+    // - 15분 안에 5번 틀리면 5분 동안 세 곳 모두 429, 잠겨 있으면 BCrypt 비교 전에 바로 거절
+    // - 맞히면 실패 기록 초기화
+    private boolean matchesCurrentPassword(User user, String rawPassword) {
+        String key = passwordConfirmKey(user.getUserId());
+        loginAttempts.checkNotLocked(key, PASSWORD_CONFIRM_LOCKED_MESSAGE);
+        boolean matched = passwords.matches(rawPassword, user.getPassword());
+        if (matched) {
+            loginAttempts.reset(key);
+        } else {
+            loginAttempts.recordFailure(key);
+        }
+        return matched;
+    }
+
+    // 실패 횟수를 셀 때 쓰는 키. 로그인 기록은 이메일(항상 '@' 포함)을 키로 쓰므로 '@'가 없는 이 키와 겹치지 않음
+    static String passwordConfirmKey(int userId) {
+        return "password-confirm:" + userId;
     }
 
     private WithdrawalAuth requirePasswordMember(User user) {
