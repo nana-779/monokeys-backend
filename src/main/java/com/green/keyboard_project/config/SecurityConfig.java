@@ -32,7 +32,6 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 
 @Configuration
@@ -142,22 +141,16 @@ public class SecurityConfig {
         return repository;
     }
 
-    // 프론트에서 쿠키를 포함한 요청 허용 (운영 도메인에서는 localhost 루프백을 자동 추가하지 않음)
+    // 프론트 단일 출처에서 쿠키를 포함한 요청 허용 (운영 도메인에서는 localhost 루프백을 자동 추가하지 않음)
     @Bean
     public CorsConfigurationSource corsConfigurationSource(
             @Value("${cors.allowed-origin:http://localhost:3000}") String allowedOrigin) {
+        String trimmedOrigin = allowedOrigin.trim();
+        List<String> origins = ("http://localhost:3000".equals(trimmedOrigin) || trimmedOrigin.startsWith("http://localhost:"))
+                ? List.of(trimmedOrigin, "http://127.0.0.1:3000")
+                : List.of(trimmedOrigin);
+
         CorsConfiguration config = new CorsConfiguration();
-        List<String> origins = new ArrayList<>();
-        for (String origin : allowedOrigin.split(",")) {
-            String trimmed = origin.trim();
-            if (!trimmed.isEmpty()) {
-                origins.add(trimmed);
-            }
-        }
-        if (origins.stream().anyMatch(o -> "http://localhost:3000".equals(o) || o.startsWith("http://localhost:"))
-                && !origins.contains("http://127.0.0.1:3000")) {
-            origins.add("http://127.0.0.1:3000");
-        }
         config.setAllowedOriginPatterns(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
