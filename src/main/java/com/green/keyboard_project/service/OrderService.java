@@ -31,6 +31,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -40,6 +41,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -59,7 +63,11 @@ public class OrderService {
     private static final String STOCK_SHORTAGE = "상품의 재고가 부족합니다.";
     private static final String AWAITING_DEPOSIT = "가상계좌가 발급되어 입금 대기 중입니다. 주문 내역을 확인해 주세요.";
     private static final String PAYMENT_REVIEW = "결제 결과를 확인하지 못했습니다. 다시 결제하지 말고 관리자에게 문의해 주세요.";
+    private static final Duration DEFAULT_UNRESOLVED_APPROVAL_TTL = Duration.ofHours(24);
+    static final int MAX_UNRESOLVED_APPROVALS = 10_000;
     private final Map<String, PendingApproval> unresolvedApprovals = new ConcurrentHashMap<>();
+    private volatile Clock clock = Clock.systemUTC();
+    private volatile Duration unresolvedApprovalTtl = DEFAULT_UNRESOLVED_APPROVAL_TTL;
 
     private final OrderRepository orderRepository;         // 주문(Order) 데이터 접근 계층
     private final OrderItemRepository orderItemRepository; // 주문 상품(OrderItem) 데이터 접근 계층
@@ -295,6 +303,7 @@ public class OrderService {
      */
     @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.MINUTES)
     public void cancelExpiredPendingOrders() {
+        pruneUnresolvedApprovals();
         LocalDateTime cutoff = LocalDateTime.now().minusMinutes(30);
         var transaction = new TransactionTemplate(transactionManager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -310,10 +319,16 @@ public class OrderService {
 
     private void cancelExpiredOrder(int orderId, LocalDateTime cutoff) {
         var order = orderRepository.findByOrderIdForUpdate(orderId).orElse(null);
-        if (order == null || order.getOrderStatus() != Order.OrderStatusType.PENDING
-                || order.getCreatedAt().isAfter(cutoff)
-                || unresolvedApprovals.containsKey(order.getOrderNumber())
+        if (order == null) {
+            return;
+        }
+        if (order.getOrderStatus() != Order.OrderStatusType.PENDING
                 || paymentRepository.findByOrder_OrderId(orderId).isPresent()) {
+            unresolvedApprovals.remove(order.getOrderNumber());
+            return;
+        }
+        if (order.getCreatedAt().isAfter(cutoff)
+                || hasActiveUnresolvedApproval(order.getOrderNumber())) {
             return;
         }
         deletePendingOrder(order);
@@ -451,7 +466,7 @@ public class OrderService {
             return response;
         } catch (RuntimeException failure) {
             if (attempt.pgStarted && !(failure instanceof CommittedPaymentStateException)
-                    && unresolvedApprovals.containsKey(orderNumber)
+                    && hasActiveUnresolvedApproval(orderNumber)
                     && !TransactionSynchronizationManager.isActualTransactionActive()) {
                 log.warn("승인 후 결제 저장 상태 확인 필요: orderNumber={}", orderNumber);
                 return recoverPayment(userId, orderNumber, paymentKey, amount);
@@ -478,14 +493,16 @@ public class OrderService {
         if (order.getUser() == null || !Objects.equals(order.getUser().getUserId(), userId)) {
             throw new AuthorizationFailureException("본인의 주문만 결제를 진행할 수 있습니다.");
         }
-        PendingApproval pending = unresolvedApprovals.get(orderNumber);
+        PendingApproval pending = getActiveUnresolvedApproval(orderNumber);
         boolean recovering = lookupOnly || pending != null;
         attempt.recovering = recovering;
 
         if (order.getOrderStatus() == Order.OrderStatusType.FAILED) {
+            unresolvedApprovals.remove(orderNumber);
             throw new CommittedPaymentStateException("이미 결제에 실패한 주문입니다.");
         }
         if (order.getOrderStatus() == Order.OrderStatusType.CANCELLED || order.getOrderStatus() == Order.OrderStatusType.REFUNDED) {
+            unresolvedApprovals.remove(orderNumber);
             if (recovering) throw new ResourceConflictException(PAYMENT_REVIEW);
             throw new InvalidStateException("이미 취소된 주문입니다.");
         }
@@ -496,6 +513,7 @@ public class OrderService {
 
         var existingPayment = paymentRepository.findByOrder_OrderId(order.getOrderId());
         if (existingPayment.isPresent()) {
+            unresolvedApprovals.remove(orderNumber);
             Payment saved = existingPayment.get();
             if ("TOSS".equals(saved.getPgProvider()) && Objects.equals(paymentKey, saved.getPgTid())
                     && saved.getCancelledAt() == null) {
@@ -511,6 +529,7 @@ public class OrderService {
             throw new InvalidStateException("기존 결제 정보와 요청이 일치하지 않거나 결제를 다시 진행할 수 없는 주문입니다.");
         }
         if (order.getOrderStatus() != Order.OrderStatusType.PENDING) {
+            unresolvedApprovals.remove(orderNumber);
             throw new InvalidStateException("결제를 진행할 수 없는 주문입니다.");
         }
 
@@ -525,7 +544,7 @@ public class OrderService {
                 throw new ResourceConflictException(PAYMENT_REVIEW);
             }
             // 조회로 승인 완료를 확인한 주문도 DB 저장이 끝날 때까지 만료 삭제를 막습니다.
-            if (pending == null) unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, false));
+            if (pending == null) recordUnresolvedApproval(orderNumber, paymentKey, false);
         }
 
         // 주문을 잠근 상태에서 상품을 번호순으로 잠급니다. 기다린 요청은 최신 재고를 검사하고,
@@ -544,12 +563,12 @@ public class OrderService {
         List<OrderItem> items = orderItemRepository.findByOrder(order);
 
         if (!recovering) {
-            unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, false));
+            recordUnresolvedApproval(orderNumber, paymentKey, false);
             attempt.pgStarted = true;
             try {
                 approval = tossOrderConfirmClient.confirmPayment(paymentKey, orderNumber, amount);
             } catch (TossOrderConfirmClient.UncertainApproval failure) {
-                if (failure.isMismatch()) unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, true));
+                if (failure.isMismatch()) recordUnresolvedApproval(orderNumber, paymentKey, true);
                 throw failure;
             } catch (TossOrderConfirmClient.DeclinedApproval declined) {
                 unresolvedApprovals.remove(orderNumber);
@@ -634,23 +653,26 @@ public class OrderService {
             if (order.getUser() == null || !Objects.equals(order.getUser().getUserId(), userId)) {
                 throw new AuthorizationFailureException("본인의 주문만 취소 처리할 수 있습니다.");
             }
-            if (order.getOrderStatus() == Order.OrderStatusType.PENDING) {
-                if (unresolvedApprovals.containsKey(orderNumber)) throw new ResourceConflictException(PAYMENT_REVIEW);
-                if (paymentRepository.findByOrder_OrderId(order.getOrderId()).isPresent()) {
-                    throw new InvalidStateException("결제 기록이 있는 주문입니다. 주문 내역을 확인해 주세요.");
-                }
-                // 이전 프론트의 승인 오류 통지에는 타임아웃도 포함됩니다. 확정 실패는 승인에서 직접 저장합니다.
-                if (code != null && UNCONFIRMED_FAILURE_CODES.contains(code.toUpperCase(Locale.ROOT))) return;
-                boolean isUserCancel = "USER_CANCEL".equalsIgnoreCase(code)
-                        || "PAY_PROCESS_CANCELED".equalsIgnoreCase(code)
-                        || "WIDGET_NOT_READY".equalsIgnoreCase(code);
-                if (isUserCancel) {
-                    // 결제 도중 취소로 주문 내역 삭제
-                    deletePendingOrder(order);
-                } else {
-                    // 결제 실패 기록 저장
-                    order.setOrderStatus(Order.OrderStatusType.FAILED);
-                }
+            if (order.getOrderStatus() != Order.OrderStatusType.PENDING) {
+                unresolvedApprovals.remove(orderNumber);
+                return;
+            }
+            if (paymentRepository.findByOrder_OrderId(order.getOrderId()).isPresent()) {
+                unresolvedApprovals.remove(orderNumber);
+                throw new InvalidStateException("결제 기록이 있는 주문입니다. 주문 내역을 확인해 주세요.");
+            }
+            if (hasActiveUnresolvedApproval(orderNumber)) throw new ResourceConflictException(PAYMENT_REVIEW);
+            // 이전 프론트의 승인 오류 통지에는 타임아웃도 포함됩니다. 확정 실패는 승인에서 직접 저장합니다.
+            if (code != null && UNCONFIRMED_FAILURE_CODES.contains(code.toUpperCase(Locale.ROOT))) return;
+            boolean isUserCancel = "USER_CANCEL".equalsIgnoreCase(code)
+                    || "PAY_PROCESS_CANCELED".equalsIgnoreCase(code)
+                    || "WIDGET_NOT_READY".equalsIgnoreCase(code);
+            if (isUserCancel) {
+                // 결제 도중 취소로 주문 내역 삭제
+                deletePendingOrder(order);
+            } else {
+                // 결제 실패 기록 저장
+                order.setOrderStatus(Order.OrderStatusType.FAILED);
             }
         });
     }
@@ -762,7 +784,82 @@ public class OrderService {
         });
     }
 
-    private record PendingApproval(String paymentKey, boolean mismatch) {
+    @Value("${order.unresolved-approval.ttl-hours:24}")
+    void setUnresolvedApprovalTtlHours(long ttlHours) {
+        this.unresolvedApprovalTtl = Duration.ofHours(Math.max(1L, ttlHours));
+    }
+
+    void configureUnresolvedApprovalTracker(Clock clock, Duration ttl) {
+        this.clock = Objects.requireNonNull(clock);
+        this.unresolvedApprovalTtl = Objects.requireNonNull(ttl);
+    }
+
+    int unresolvedApprovalCount() {
+        return unresolvedApprovals.size();
+    }
+
+    void recordUnresolvedApproval(String orderNumber, String paymentKey, boolean mismatch) {
+        Instant now = clock.instant();
+        if (unresolvedApprovals.size() >= MAX_UNRESOLVED_APPROVALS && !unresolvedApprovals.containsKey(orderNumber)) {
+            unresolvedApprovals.entrySet().removeIf(entry -> isExpired(entry.getValue(), now));
+            evictOverflowEntries(MAX_UNRESOLVED_APPROVALS - 1);
+        }
+        unresolvedApprovals.put(orderNumber, new PendingApproval(paymentKey, mismatch, now));
+    }
+
+    private PendingApproval getActiveUnresolvedApproval(String orderNumber) {
+        PendingApproval entry = unresolvedApprovals.get(orderNumber);
+        if (entry == null) {
+            return null;
+        }
+        if (isExpired(entry, clock.instant())) {
+            unresolvedApprovals.remove(orderNumber, entry);
+            return null;
+        }
+        return entry;
+    }
+
+    private boolean hasActiveUnresolvedApproval(String orderNumber) {
+        return getActiveUnresolvedApproval(orderNumber) != null;
+    }
+
+    void pruneUnresolvedApprovals() {
+        if (unresolvedApprovals.isEmpty()) {
+            return;
+        }
+        Instant now = clock.instant();
+        unresolvedApprovals.entrySet().removeIf(entry -> isExpired(entry.getValue(), now));
+        evictOverflowEntries(MAX_UNRESOLVED_APPROVALS);
+
+        for (var mapEntry : unresolvedApprovals.entrySet()) {
+            String orderNumber = mapEntry.getKey();
+            PendingApproval entry = mapEntry.getValue();
+            Order order = orderRepository.findByOrderNumber(orderNumber).orElse(null);
+            if (order == null
+                    || order.getOrderStatus() != Order.OrderStatusType.PENDING
+                    || paymentRepository.findByOrder_OrderId(order.getOrderId()).isPresent()) {
+                unresolvedApprovals.remove(orderNumber, entry);
+            }
+        }
+    }
+
+    private void evictOverflowEntries(int targetMaxSize) {
+        while (unresolvedApprovals.size() > targetMaxSize) {
+            var oldest = unresolvedApprovals.entrySet().stream()
+                    .min(Comparator.comparing(entry -> entry.getValue().recordedAt()))
+                    .orElse(null);
+            if (oldest == null) {
+                break;
+            }
+            unresolvedApprovals.remove(oldest.getKey(), oldest.getValue());
+        }
+    }
+
+    private boolean isExpired(PendingApproval entry, Instant now) {
+        return !entry.recordedAt().plus(unresolvedApprovalTtl).isAfter(now);
+    }
+
+    private record PendingApproval(String paymentKey, boolean mismatch, Instant recordedAt) {
         @Override public String toString() { return "PendingApproval[redacted]"; }
     }
 
