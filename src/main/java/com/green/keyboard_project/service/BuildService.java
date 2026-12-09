@@ -120,6 +120,12 @@ public class BuildService {
                 || orderItemRepository.existsByManualBuild_ManualBuildId(buildId);
         if (inUse) {
             User owner = existing.getUser() != null ? existing.getUser() : resolveActorUser(userId);
+            // 같은 조합으로 만든 내 빌드가 이미 있으면 새로 복사하지 않고 그 빌드를 재사용
+            Optional<ManualBuild> sameBuild = findSameManualBuild(owner, validated);
+            if (sameBuild.isPresent()) {
+                ManualBuild reused = sameBuild.get();
+                return toManualBuildResponse(reused, validated.toItemDtos(), reused.getManualBuildId() != buildId);
+            }
             return persistNewManualBuild(owner, resolvedName, validated, true);
         }
 
@@ -240,6 +246,12 @@ public class BuildService {
                 || orderItemRepository.existsByAutoBuild_AutoBuildId(buildId);
         if (inUse) {
             User owner = existing.getUser() != null ? existing.getUser() : resolveActorUser(userId);
+            // 같은 조합으로 만든 내 빌드가 이미 있으면 새로 복사하지 않고 그 빌드를 재사용
+            Optional<AutoBuild> sameBuild = findSameAutoBuild(owner, validated);
+            if (sameBuild.isPresent()) {
+                AutoBuild reused = sameBuild.get();
+                return toAutoBuildResponse(reused, validated.toItemDtos(), reused.getAutoBuildId() != buildId);
+            }
             return persistNewAutoBuild(owner, resolvedName, request, validated, true);
         }
 
