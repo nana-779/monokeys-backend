@@ -16,6 +16,8 @@ import com.green.keyboard_project.service.payment.TossOrderConfirmClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -32,6 +34,8 @@ import static com.green.keyboard_project.entity.Order.OrderStatusType.CANCELLED;
 import static com.green.keyboard_project.entity.Order.OrderStatusType.PENDING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -64,15 +68,11 @@ class UnresolvedApprovalLifecycleTests {
 
     @AfterEach
     void restoreDefaultTracker() {
-        service.configureUnresolvedApprovalTracker(
-                Clock.fixed(currentInstant.get().plus(Duration.ofDays(365)), ZoneOffset.UTC),
-                Duration.ofHours(24)
-        );
-        service.pruneUnresolvedApprovals();
-        service.configureUnresolvedApprovalTracker(Clock.systemUTC(), Duration.ofHours(24));
+        service.clearUnresolvedApprovalsForTest();
+        service.configureUnresolvedApprovalTracker(Clock.systemUTC(), Duration.ofHours(24), OrderService.MAX_UNRESOLVED_APPROVALS);
     }
 
-    private void useTestClock() {
+    private void useTestClock(int maxEntries) {
         Clock mutableClock = new Clock() {
             @Override
             public ZoneOffset getZone() {
@@ -89,13 +89,13 @@ class UnresolvedApprovalLifecycleTests {
                 return currentInstant.get();
             }
         };
-        service.configureUnresolvedApprovalTracker(mutableClock, Duration.ofHours(24));
+        service.configureUnresolvedApprovalTracker(mutableClock, Duration.ofHours(24), maxEntries);
     }
 
     @Test
-    void expiresAbandonedUnresolvedApprovalAfterTtlAndUnlocksOrder() {
-        useTestClock();
-        Order expired = createExpiredPendingOrder();
+    void expiresUnresolvedApprovalOnlyAfterPgConfirmsNotPaid() {
+        useTestClock(OrderService.MAX_UNRESOLVED_APPROVALS);
+        Order expired = createPendingOrder(LocalDateTime.now().minusMinutes(31));
         String key = "key-" + expired.getOrderNumber();
 
         when(pg.confirmPayment(key, expired.getOrderNumber(), AMOUNT))
@@ -105,37 +105,61 @@ class UnresolvedApprovalLifecycleTests {
 
         assertThatThrownBy(() -> service.completePayment(expired.getUser().getUserId(), expired.getOrderNumber(), key, AMOUNT))
                 .isInstanceOf(ResourceConflictException.class);
-        assertThat(service.unresolvedApprovalCount()).isPositive();
+        assertThat(service.unresolvedApprovalCount()).isEqualTo(1);
 
-        // TTL(24시간) 이내에는 기존 보호 정책 유지
-        service.cancelExpiredPendingOrders();
-        assertThat(orders.findById(expired.getOrderId())).isPresent();
-        assertThatThrownBy(() -> service.failPayment(expired.getUser().getUserId(), expired.getOrderNumber(), "USER_CANCEL", "취소"))
-                .isInstanceOf(ResourceConflictException.class);
+        // 24시간 지나도 PG가 NOT_PAID로 확인해 주기 전까지는 삭제하지 않으며, NOT_PAID 확인 시에만 정리된다
+        when(pg.inspectPaymentStatus(key, expired.getOrderNumber(), AMOUNT))
+                .thenReturn(TossOrderConfirmClient.LookupOutcome.NOT_PAID);
 
-        // 24시간이 지나면 메모리에서 정리되고 방치된 만료 주문도 잠금이 풀려 정리된다
         currentInstant.set(currentInstant.get().plus(Duration.ofHours(25)));
         service.cancelExpiredPendingOrders();
 
         assertThat(orders.findById(expired.getOrderId())).isEmpty();
         assertThat(service.unresolvedApprovalCount()).isZero();
+        verify(pg).inspectPaymentStatus(key, expired.getOrderNumber(), AMOUNT);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TossOrderConfirmClient.LookupOutcome.class, names = {"PAID", "UNCERTAIN"})
+    void keepsProtectionAndBlocksCancellationAfterTtlWhenPgIsPaidOrStillUncertain(
+            TossOrderConfirmClient.LookupOutcome outcome
+    ) {
+        useTestClock(OrderService.MAX_UNRESOLVED_APPROVALS);
+        Order expired = createPendingOrder(LocalDateTime.now().minusMinutes(31));
+        String key = "key-" + expired.getOrderNumber();
+        service.recordUnresolvedApproval(expired.getOrderNumber(), key, false);
+
+        when(pg.inspectPaymentStatus(key, expired.getOrderNumber(), AMOUNT)).thenReturn(outcome);
+
+        currentInstant.set(currentInstant.get().plus(Duration.ofHours(25)));
+        service.cancelExpiredPendingOrders();
+
+        assertThat(orders.findById(expired.getOrderId())).isPresent();
+        assertThat(service.unresolvedApprovalCount()).isEqualTo(1);
+        assertThatThrownBy(() -> service.failPayment(expired.getUser().getUserId(), expired.getOrderNumber(), "USER_CANCEL", "취소"))
+                .isInstanceOf(ResourceConflictException.class);
     }
 
     @Test
-    void unlocksFailPaymentAfterTtlExpires() {
-        useTestClock();
+    void unlocksFailPaymentAfterTtlWhenPgConfirmsNotPaid() {
+        useTestClock(OrderService.MAX_UNRESOLVED_APPROVALS);
         Order order = createPendingOrder(LocalDateTime.now());
-        service.recordUnresolvedApproval(order.getOrderNumber(), "key-" + order.getOrderNumber(), true);
+        String key = "key-" + order.getOrderNumber();
+        service.recordUnresolvedApproval(order.getOrderNumber(), key, true);
+
+        when(pg.inspectPaymentStatus(key, order.getOrderNumber(), AMOUNT))
+                .thenReturn(TossOrderConfirmClient.LookupOutcome.NOT_PAID);
 
         currentInstant.set(currentInstant.get().plus(Duration.ofHours(25)));
-        service.failPayment(order.getUser().getUserId(), order.getOrderNumber(), "USER_CANCEL", "시간 만료 후 취소");
+        service.failPayment(order.getUser().getUserId(), order.getOrderNumber(), "USER_CANCEL", "미결제 확인 후 취소");
 
         assertThat(orders.findById(order.getOrderId())).isEmpty();
+        assertThat(service.unresolvedApprovalCount()).isZero();
     }
 
     @Test
     void prunesStaleEntryWhenOrderReachedTerminalState() {
-        useTestClock();
+        useTestClock(OrderService.MAX_UNRESOLVED_APPROVALS);
         Order order = createPendingOrder(LocalDateTime.now());
         service.recordUnresolvedApproval(order.getOrderNumber(), "key-" + order.getOrderNumber(), true);
 
@@ -147,18 +171,26 @@ class UnresolvedApprovalLifecycleTests {
     }
 
     @Test
-    void capsUnresolvedApprovalsAtMaximumSize() {
-        useTestClock();
-        int extra = 20;
-        for (int i = 0; i < OrderService.MAX_UNRESOLVED_APPROVALS + extra; i++) {
-            currentInstant.set(currentInstant.get().plusSeconds(1));
-            service.recordUnresolvedApproval("ORD-CAP-" + i, "key-" + i, false);
-        }
-        assertThat(service.unresolvedApprovalCount()).isEqualTo(OrderService.MAX_UNRESOLVED_APPROVALS);
-    }
+    void doesNotEvictLiveUnresolvedApprovalsWhenCapacityIsReachedAndBlocksNewConfirmBeforePgCall() {
+        useTestClock(2);
+        Order first = createPendingOrder(LocalDateTime.now());
+        Order second = createPendingOrder(LocalDateTime.now());
+        Order third = createPendingOrder(LocalDateTime.now());
 
-    private Order createExpiredPendingOrder() {
-        return createPendingOrder(LocalDateTime.now().minusMinutes(31));
+        service.recordUnresolvedApproval(first.getOrderNumber(), "key-" + first.getOrderNumber(), false);
+        service.recordUnresolvedApproval(second.getOrderNumber(), "key-" + second.getOrderNumber(), false);
+        assertThat(service.unresolvedApprovalCount()).isEqualTo(2);
+
+        String thirdKey = "key-" + third.getOrderNumber();
+        assertThatThrownBy(() -> service.completePayment(third.getUser().getUserId(), third.getOrderNumber(), thirdKey, AMOUNT))
+                .isInstanceOf(ResourceConflictException.class);
+
+        verify(pg, never()).confirmPayment(thirdKey, third.getOrderNumber(), AMOUNT);
+        assertThat(service.unresolvedApprovalCount()).isEqualTo(2);
+        assertThatThrownBy(() -> service.failPayment(first.getUser().getUserId(), first.getOrderNumber(), "USER_CANCEL", "취소"))
+                .isInstanceOf(ResourceConflictException.class);
+        assertThatThrownBy(() -> service.failPayment(second.getUser().getUserId(), second.getOrderNumber(), "USER_CANCEL", "취소"))
+                .isInstanceOf(ResourceConflictException.class);
     }
 
     private Order createPendingOrder(LocalDateTime createdAt) {

@@ -139,6 +139,47 @@ class TossOrderConfirmClientTests {
                 .hasMessage("토스 결제 승인이 거절되었습니다.");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"DONE", "WAITING_FOR_DEPOSIT"})
+    void inspectPaymentStatusReportsPaidForCompletedOrIssuedDeposit(String status) {
+        server.expect(requestTo("https://api.tosspayments.com/v1/payments/fixture-key"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(RESPONSE.replace("DONE", status), MediaType.APPLICATION_JSON));
+        assertThat(client.inspectPaymentStatus("fixture-key", "ORD-FIXTURE", 1000))
+                .isEqualTo(TossOrderConfirmClient.LookupOutcome.PAID);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ABORTED", "EXPIRED", "READY"})
+    void inspectPaymentStatusReportsNotPaidForTerminalFailureOrUnconfirmedReady(String status) {
+        server.expect(requestTo("https://api.tosspayments.com/v1/payments/fixture-key"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(RESPONSE.replace("DONE", status), MediaType.APPLICATION_JSON));
+        assertThat(client.inspectPaymentStatus("fixture-key", "ORD-FIXTURE", 1000))
+                .isEqualTo(TossOrderConfirmClient.LookupOutcome.NOT_PAID);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NOT_FOUND_PAYMENT", "NOT_FOUND_PAYMENT_SESSION"})
+    void inspectPaymentStatusReportsNotPaidFor404NotFound(String code) {
+        server.expect(requestTo("https://api.tosspayments.com/v1/payments/fixture-key"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND)
+                        .contentType(MediaType.APPLICATION_JSON).body("{\"code\":\"" + code + "\"}"));
+        assertThat(client.inspectPaymentStatus("fixture-key", "ORD-FIXTURE", 1000))
+                .isEqualTo(TossOrderConfirmClient.LookupOutcome.NOT_PAID);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"IN_PROGRESS", "CANCELED", "UNKNOWN_STATUS"})
+    void inspectPaymentStatusKeepsAmbiguousOrCanceledStatusUncertain(String status) {
+        server.expect(requestTo("https://api.tosspayments.com/v1/payments/fixture-key"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(RESPONSE.replace("DONE", status), MediaType.APPLICATION_JSON));
+        assertThat(client.inspectPaymentStatus("fixture-key", "ORD-FIXTURE", 1000))
+                .isEqualTo(TossOrderConfirmClient.LookupOutcome.UNCERTAIN);
+    }
+
     private void respondWithError(int status, String code) {
         server.expect(requestTo(URL)).andExpect(method(HttpMethod.POST))
                 .andRespond(withStatus(HttpStatus.valueOf(status))

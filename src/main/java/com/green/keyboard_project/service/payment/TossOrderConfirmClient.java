@@ -47,6 +47,8 @@ public class TossOrderConfirmClient {
 
     public enum ApprovalStatus { DONE, WAITING_FOR_DEPOSIT }
 
+    public enum LookupOutcome { PAID, NOT_PAID, UNCERTAIN }
+
     public record Approval(Payment.PaymentMethodType method, ApprovalStatus status) {}
 
     private final String secretKey;
@@ -124,6 +126,47 @@ public class TossOrderConfirmClient {
         }
     }
 
+    /**
+     * 미확정 주문 만료 전 PG 실제 상태를 재조회해 결제 완료 / 미결제 확정 / 미확정을 구분합니다.
+     * 통신 오류·5xx·응답 불일치 등은 모두 안전하게 UNCERTAIN으로 반환합니다.
+     */
+    public LookupOutcome inspectPaymentStatus(String paymentKey, String orderNumber, int amount) {
+        if (secretKey.isBlank() || paymentKey == null || paymentKey.isBlank()) {
+            return LookupOutcome.UNCERTAIN;
+        }
+        try {
+            var response = TossPaymentLookup.byKey(restClient, paymentKey);
+            if (response.getStatusCode().value() != 200) {
+                return LookupOutcome.UNCERTAIN;
+            }
+            String body = response.getBody();
+            if (body == null || body.isBlank()) {
+                return LookupOutcome.UNCERTAIN;
+            }
+            JsonNode root = jsonMapper.readTree(body);
+            if (!matchesPaymentRequest(root, paymentKey, orderNumber, amount)) {
+                return LookupOutcome.UNCERTAIN;
+            }
+            String status = root.path("status").asText("");
+            if ("DONE".equals(status) || "WAITING_FOR_DEPOSIT".equals(status)) {
+                return LookupOutcome.PAID;
+            }
+            if ("ABORTED".equals(status) || "EXPIRED".equals(status) || "READY".equals(status)) {
+                return LookupOutcome.NOT_PAID;
+            }
+            return LookupOutcome.UNCERTAIN;
+        } catch (RestClientResponseException responseFailure) {
+            if (responseFailure.getStatusCode().value() == 404
+                    && Set.of("NOT_FOUND_PAYMENT", "NOT_FOUND_PAYMENT_SESSION")
+                    .contains(readErrorCode(responseFailure))) {
+                return LookupOutcome.NOT_PAID;
+            }
+            return LookupOutcome.UNCERTAIN;
+        } catch (RestClientException | JacksonException failure) {
+            return LookupOutcome.UNCERTAIN;
+        }
+    }
+
     // 같은 주문·키·금액·통화의 응답인지 확인한 뒤에만 DB 저장에 사용할 결과로 전달합니다.
     private Approval validate(String responseBody, String paymentKey, String orderNumber, int amount,
                               boolean allowIssuance) {
@@ -133,12 +176,7 @@ public class TossOrderConfirmClient {
 
         JsonNode root = jsonMapper.readTree(responseBody);
         String status = root.path("status").asText("");
-        JsonNode totalAmount = root.path("totalAmount");
-        if (!paymentKey.equals(root.path("paymentKey").textValue())
-                || !orderNumber.equals(root.path("orderId").textValue())
-                || !"KRW".equals(root.path("currency").textValue())
-                || !totalAmount.isIntegralNumber() || !totalAmount.canConvertToInt()
-                || totalAmount.intValue() != amount) {
+        if (!matchesPaymentRequest(root, paymentKey, orderNumber, amount)) {
             throw uncertain(orderNumber, "response does not match request", true);
         }
 
@@ -151,6 +189,31 @@ public class TossOrderConfirmClient {
             return new Approval(method, ApprovalStatus.WAITING_FOR_DEPOSIT);
         }
         throw uncertain(orderNumber, "unsupported method or status", true);
+    }
+
+    private static boolean matchesPaymentRequest(JsonNode root, String paymentKey, String orderNumber, int amount) {
+        if (root == null || root.isNull()) {
+            return false;
+        }
+        JsonNode totalAmount = root.path("totalAmount");
+        return paymentKey.equals(root.path("paymentKey").textValue())
+                && orderNumber.equals(root.path("orderId").textValue())
+                && "KRW".equals(root.path("currency").textValue())
+                && totalAmount.isIntegralNumber() && totalAmount.canConvertToInt()
+                && totalAmount.intValue() == amount;
+    }
+
+    private String readErrorCode(RestClientResponseException failure) {
+        String body = failure.getResponseBodyAsString();
+        if (body.isBlank()) {
+            return "";
+        }
+        try {
+            JsonNode response = jsonMapper.readTree(body);
+            return response != null ? response.path("code").asText("") : "";
+        } catch (JacksonException ignored) {
+            return "";
+        }
     }
 
     private Payment.PaymentMethodType mapPaymentMethod(String method) {
@@ -171,14 +234,7 @@ public class TossOrderConfirmClient {
             default -> Set.of();
         };
         if (declineCodes.isEmpty()) return false;
-        String body = failure.getResponseBodyAsString();
-        if (body.isBlank()) return false;
-        try {
-            JsonNode response = jsonMapper.readTree(body);
-            return response != null && declineCodes.contains(response.path("code").asText(""));
-        } catch (JacksonException ignored) {
-            return false;
-        }
+        return declineCodes.contains(readErrorCode(failure));
     }
 
     private UncertainApproval uncertain(String orderNumber, String detail) {
