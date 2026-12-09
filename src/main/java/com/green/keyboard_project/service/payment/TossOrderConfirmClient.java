@@ -55,9 +55,10 @@ public class TossOrderConfirmClient {
 
     @Autowired
     public TossOrderConfirmClient(
-            @Value("${TOSS_PAYMENTS_SECRET_KEY:${toss.payments.secret-key:}}") String secretKey
+            @Value("${TOSS_PAYMENTS_SECRET_KEY:${toss.payments.secret-key:}}") String secretKey,
+            @Value("${toss.payments.confirm-read-timeout-seconds:20}") long readTimeoutSeconds
     ) {
-        this(secretKey, createRestClient());
+        this(secretKey, createRestClient(readTimeoutSeconds));
     }
 
     TossOrderConfirmClient(String secretKey, RestClient restClient) {
@@ -66,13 +67,13 @@ public class TossOrderConfirmClient {
                 headers.setBasicAuth(this.secretKey, "", StandardCharsets.UTF_8)).build();
     }
 
-    private static RestClient createRestClient() {
+    private static RestClient createRestClient(long readTimeoutSeconds) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(Duration.ofSeconds(60));
+        requestFactory.setReadTimeout(Duration.ofSeconds(Math.max(1L, readTimeoutSeconds)));
 
         return RestClient.builder()
                 .requestFactory(requestFactory)
