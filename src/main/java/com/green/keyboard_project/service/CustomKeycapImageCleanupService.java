@@ -58,7 +58,7 @@ public class CustomKeycapImageCleanupService {
         if (isReferenced(filename)) {
             return false;
         }
-        if (!imageStorageService.assertTempImageOwnedByIfPresent(CUSTOM_KEYCAPS_PREFIX, filename, imageUrl, userId)) {
+        if (!imageStorageService.assertTempImageOwnedByIfPresent(CUSTOM_KEYCAPS_PREFIX, filename, userId)) {
             return false;
         }
         imageStorageService.deleteByUrl(imageStorageService.customKeycapImageUrl(filename));

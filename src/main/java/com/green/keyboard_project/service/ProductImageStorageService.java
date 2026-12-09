@@ -66,6 +66,19 @@ public class ProductImageStorageService {
             @Value("${app.upload.s3.region:ap-northeast-2}") String s3Region,
             @Value("${app.upload.s3.base-url:}") String s3BaseUrl
     ) {
+        this(directory, customKeycapDirectory, reviewDirectory, publicBaseUrl, s3Bucket, s3Region, s3BaseUrl, null);
+    }
+
+    ProductImageStorageService(
+            String directory,
+            String customKeycapDirectory,
+            String reviewDirectory,
+            String publicBaseUrl,
+            String s3Bucket,
+            String s3Region,
+            String s3BaseUrl,
+            S3Client customS3Client
+    ) {
         this.uploadDirectory = Path.of(directory).toAbsolutePath().normalize();
         this.customKeycapDirectory = Path.of(customKeycapDirectory).toAbsolutePath().normalize();
         this.reviewDirectory = Path.of(reviewDirectory).toAbsolutePath().normalize();
@@ -80,9 +93,11 @@ public class ProductImageStorageService {
                     ? s3BaseUrl.trim()
                     : "https://" + this.s3Bucket + ".s3." + s3Region + ".amazonaws.com";
             this.s3BaseUrl = resolvedBase.replaceAll("/$", "");
-            this.s3Client = S3Client.builder()
-                    .region(Region.of(s3Region))
-                    .build();
+            this.s3Client = customS3Client != null
+                    ? customS3Client
+                    : S3Client.builder()
+                            .region(Region.of(s3Region))
+                            .build();
         }
     }
 
@@ -205,7 +220,7 @@ public class ProductImageStorageService {
         }
         String filename = url.substring(url.lastIndexOf('/') + 1);
         if (!filename.matches(UUID_IMAGE_PATTERN)) return;
-        if (isS3Url(url)) {
+        if (isS3Enabled()) {
             try {
                 s3Client.deleteObject(DeleteObjectRequest.builder()
                         .bucket(s3Bucket)
@@ -231,13 +246,12 @@ public class ProductImageStorageService {
      * 임시 업로드 이미지(커스텀 키캡·리뷰)가 실제로 존재할 경우 업로더가 요청자와 일치하는지 검증합니다.
      * 파일이 없으면 false를 반환하고, 존재하지만 업로더가 다르거나 소유자 정보가 없으면 403 예외를 발생시킵니다.
      */
-    public boolean assertTempImageOwnedByIfPresent(String urlPrefix, String filename, String rawUrl, int userId) {
+    public boolean assertTempImageOwnedByIfPresent(String urlPrefix, String filename, int userId) {
         Path baseDir = directoryForPrefix(urlPrefix);
         if (baseDir == null || filename == null || !filename.matches(UUID_IMAGE_PATTERN)) {
             return false;
         }
-        String trimmedUrl = rawUrl == null ? "" : rawUrl.trim();
-        if (isS3Url(trimmedUrl) || (isS3Enabled() && trimmedUrl.startsWith(urlPrefix))) {
+        if (isS3Enabled()) {
             try {
                 var head = s3Client.headObject(HeadObjectRequest.builder()
                         .bucket(s3Bucket)
@@ -334,7 +348,7 @@ public class ProductImageStorageService {
         );
         String filename = extractCustomKeycapFilename(verifiedUrl)
                 .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 커스텀 키캡 이미지 경로입니다."));
-        assertTempImageOwnedByIfPresent(CUSTOM_KEYCAPS_PREFIX, filename, verifiedUrl, uploaderUserId);
+        assertTempImageOwnedByIfPresent(CUSTOM_KEYCAPS_PREFIX, filename, uploaderUserId);
         return customKeycapImageUrl(filename);
     }
 
@@ -348,7 +362,7 @@ public class ProductImageStorageService {
     ) {
         String filename = extractImageFilename(rawUrl, urlPrefix)
                 .orElseThrow(() -> new InvalidProductImageException(invalidPathMessage));
-        if (isS3Url(rawUrl.trim())) {
+        if (isS3Enabled()) {
             try {
                 s3Client.headObject(HeadObjectRequest.builder()
                         .bucket(s3Bucket)
@@ -492,9 +506,5 @@ public class ProductImageStorageService {
     private String toS3Key(String urlPrefix, String filename) {
         String normalizedPrefix = urlPrefix.startsWith("/") ? urlPrefix.substring(1) : urlPrefix;
         return normalizedPrefix + filename;
-    }
-
-    private boolean isS3Url(String url) {
-        return isS3Enabled() && url != null && url.startsWith(s3BaseUrl + "/");
     }
 }

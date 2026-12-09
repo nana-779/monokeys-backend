@@ -91,7 +91,7 @@ public class ReviewService {
         if (reviewImageRepository.existsByImageUrl(normalizedUrl)) {
             return false;
         }
-        if (!imageStorageService.assertTempImageOwnedByIfPresent("/uploads/reviews/", filename, imageUrl, actor.getUserId())) {
+        if (!imageStorageService.assertTempImageOwnedByIfPresent("/uploads/reviews/", filename, actor.getUserId())) {
             return false;
         }
         imageStorageService.deleteByUrl(normalizedUrl);
@@ -613,7 +613,7 @@ public class ReviewService {
                 }
                 String filename = imageStorageService.extractReviewFilename(verifiedUrl)
                         .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 리뷰 이미지 경로입니다."));
-                imageStorageService.assertTempImageOwnedByIfPresent("/uploads/reviews/", filename, verifiedUrl, userId);
+                imageStorageService.assertTempImageOwnedByIfPresent("/uploads/reviews/", filename, userId);
             }
             if (seen.add(verifiedUrl)) {
                 resolved.add(verifiedUrl);
