@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read           # 저장소 코드를 읽기만 하고, 수정·삭제 등은 못 하게 제한
 
+concurrency:
+  group: deploy-ecr-${{ github.ref }}
+  cancel-in-progress: false
+  
 # 실행할 작업(Job)
 jobs:
   build-and-deploy:
