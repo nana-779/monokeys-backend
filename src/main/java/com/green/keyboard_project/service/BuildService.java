@@ -124,6 +124,11 @@ public class BuildService {
             Optional<ManualBuild> sameBuild = findSameManualBuild(owner, validated);
             if (sameBuild.isPresent()) {
                 ManualBuild reused = sameBuild.get();
+                if (reused.getManualBuildId() == buildId) {
+                    // 부품은 그대로이고 이름만 바뀐 경우: 이름만 변경 (주문 내역은 주문 당시 이름 사본을 써서 영향 없음)
+                    reused.setBuildName(resolvedName);
+                    manualBuildRepository.save(reused);
+                }
                 return toManualBuildResponse(reused, validated.toItemDtos(), reused.getManualBuildId() != buildId);
             }
             return persistNewManualBuild(owner, resolvedName, validated, true);
@@ -250,6 +255,11 @@ public class BuildService {
             Optional<AutoBuild> sameBuild = findSameAutoBuild(owner, validated);
             if (sameBuild.isPresent()) {
                 AutoBuild reused = sameBuild.get();
+                if (reused.getAutoBuildId() == buildId) {
+                    // 부품은 그대로이고 이름만 바뀐 경우: 이름만 변경 (주문 내역은 주문 당시 이름 사본을 써서 영향 없음)
+                    reused.setBuildName(resolvedName);
+                    autoBuildRepository.save(reused);
+                }
                 return toAutoBuildResponse(reused, validated.toItemDtos(), reused.getAutoBuildId() != buildId);
             }
             return persistNewAutoBuild(owner, resolvedName, request, validated, true);
