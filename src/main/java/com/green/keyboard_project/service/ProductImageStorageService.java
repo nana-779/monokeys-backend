@@ -312,46 +312,89 @@ public class ProductImageStorageService {
 
     /** 업로드된 리뷰 이미지 URL의 형식과 실제 파일 존재 여부를 검증하고 정규화 URL을 반환합니다. */
     public String normalizeAndVerifyReviewImageUrl(String rawUrl) {
-        String filename = extractReviewFilename(rawUrl)
-                .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 리뷰 이미지 경로입니다."));
+        return normalizeAndVerifyImageUrl(
+                rawUrl,
+                REVIEWS_PREFIX,
+                reviewDirectory,
+                "유효하지 않은 리뷰 이미지 경로입니다.",
+                "업로드된 리뷰 이미지 파일을 찾을 수 없습니다.",
+                "리뷰 이미지 확인 중 S3 오류가 발생했습니다."
+        );
+    }
+
+    /** 업로드된 커스텀 키캡 이미지 URL의 형식·파일 존재·업로더 본인 여부를 검증하고 정규화 URL을 반환합니다. */
+    public String normalizeAndVerifyCustomKeycapImageUrl(String rawUrl, int uploaderUserId) {
+        String verifiedUrl = normalizeAndVerifyImageUrl(
+                rawUrl,
+                CUSTOM_KEYCAPS_PREFIX,
+                customKeycapDirectory,
+                "유효하지 않은 커스텀 키캡 이미지 경로입니다.",
+                "업로드된 커스텀 키캡 이미지 파일을 찾을 수 없습니다.",
+                "커스텀 키캡 이미지 확인 중 S3 오류가 발생했습니다."
+        );
+        String filename = extractCustomKeycapFilename(verifiedUrl)
+                .orElseThrow(() -> new InvalidProductImageException("유효하지 않은 커스텀 키캡 이미지 경로입니다."));
+        assertTempImageOwnedByIfPresent(CUSTOM_KEYCAPS_PREFIX, filename, verifiedUrl, uploaderUserId);
+        return customKeycapImageUrl(filename);
+    }
+
+    private String normalizeAndVerifyImageUrl(
+            String rawUrl,
+            String urlPrefix,
+            Path targetDir,
+            String invalidPathMessage,
+            String notFoundMessage,
+            String s3ErrorMessage
+    ) {
+        String filename = extractImageFilename(rawUrl, urlPrefix)
+                .orElseThrow(() -> new InvalidProductImageException(invalidPathMessage));
         if (isS3Url(rawUrl.trim())) {
             try {
                 s3Client.headObject(HeadObjectRequest.builder()
                         .bucket(s3Bucket)
-                        .key(toS3Key(REVIEWS_PREFIX, filename))
+                        .key(toS3Key(urlPrefix, filename))
                         .build());
-                return s3BaseUrl + REVIEWS_PREFIX + filename;
+                return s3BaseUrl + urlPrefix + filename;
             } catch (NoSuchKeyException e) {
-                throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
+                throw new InvalidProductImageException(notFoundMessage);
             } catch (S3Exception e) {
                 if (e.statusCode() == 404) {
-                    throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
+                    throw new InvalidProductImageException(notFoundMessage);
                 }
-                throw new IllegalStateException("리뷰 이미지 확인 중 S3 오류가 발생했습니다.", e);
+                throw new IllegalStateException(s3ErrorMessage, e);
             } catch (SdkException e) {
-                throw new IllegalStateException("리뷰 이미지 확인 중 S3 오류가 발생했습니다.", e);
+                throw new IllegalStateException(s3ErrorMessage, e);
             }
         }
-        Path target = reviewDirectory.resolve(filename).normalize();
-        if (!target.startsWith(reviewDirectory) || !Files.isRegularFile(target)) {
-            throw new InvalidProductImageException("업로드된 리뷰 이미지 파일을 찾을 수 없습니다.");
+        Path target = targetDir.resolve(filename).normalize();
+        if (!target.startsWith(targetDir) || !Files.isRegularFile(target)) {
+            throw new InvalidProductImageException(notFoundMessage);
         }
-        return publicBaseUrl + REVIEWS_PREFIX + filename;
+        return publicBaseUrl + urlPrefix + filename;
     }
 
     /** URL 문자열이 서버 리뷰 이미지 경로 규격과 일치하면 파일명을 추출합니다. */
     public Optional<String> extractReviewFilename(String rawUrl) {
+        return extractImageFilename(rawUrl, REVIEWS_PREFIX);
+    }
+
+    /** URL 문자열이 서버 커스텀 키캡 이미지 경로 규격과 일치하면 파일명을 추출합니다. */
+    public Optional<String> extractCustomKeycapFilename(String rawUrl) {
+        return extractImageFilename(rawUrl, CUSTOM_KEYCAPS_PREFIX);
+    }
+
+    private Optional<String> extractImageFilename(String rawUrl, String urlPrefix) {
         if (rawUrl == null || rawUrl.isBlank()) {
             return Optional.empty();
         }
         String trimmed = rawUrl.trim();
-        String filename = null;
-        if (isS3Enabled() && trimmed.startsWith(s3BaseUrl + REVIEWS_PREFIX)) {
-            filename = trimmed.substring((s3BaseUrl + REVIEWS_PREFIX).length());
-        } else if (trimmed.startsWith(publicBaseUrl + REVIEWS_PREFIX)) {
-            filename = trimmed.substring((publicBaseUrl + REVIEWS_PREFIX).length());
-        } else if (trimmed.startsWith(REVIEWS_PREFIX)) {
-            filename = trimmed.substring(REVIEWS_PREFIX.length());
+        String filename;
+        if (isS3Enabled() && trimmed.startsWith(s3BaseUrl + urlPrefix)) {
+            filename = trimmed.substring((s3BaseUrl + urlPrefix).length());
+        } else if (trimmed.startsWith(publicBaseUrl + urlPrefix)) {
+            filename = trimmed.substring((publicBaseUrl + urlPrefix).length());
+        } else if (trimmed.startsWith(urlPrefix)) {
+            filename = trimmed.substring(urlPrefix.length());
         } else {
             return Optional.empty();
         }

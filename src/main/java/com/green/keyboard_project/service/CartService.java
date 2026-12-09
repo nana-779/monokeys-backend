@@ -3,6 +3,7 @@ package com.green.keyboard_project.service;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.green.keyboard_project.dto.cart.CartAddRequest;
 import com.green.keyboard_project.dto.cart.CartBuildPartResponse;
 import com.green.keyboard_project.dto.cart.CartItemResponse;
@@ -43,6 +44,20 @@ import java.util.stream.Collectors;
 public class CartService {
 
     private static final int MAX_CUSTOM_DESIGN_DATA_LENGTH = 8_000;
+    private static final Set<String> ALLOWED_CUSTOM_DESIGN_FIELDS = Set.of(
+            "keyType",
+            "keySize",
+            "baseColor",
+            "backgroundColor",
+            "dimensions",
+            "previewImageUrl",
+            "printImageUrl",
+            "customText",
+            "fontFamily",
+            "textColor",
+            "textLayers"
+    );
+    private static final List<String> CUSTOM_DESIGN_IMAGE_FIELDS = List.of("previewImageUrl", "printImageUrl");
 
     private final CartItemRepository cartItemRepository;
     private final UserRepository userRepository;
@@ -52,6 +67,7 @@ public class CartService {
     private final ManualBuildItemRepository manualBuildItemRepository;
     private final AutoBuildItemRepository autoBuildItemRepository;
     private final OrderItemRepository orderItemRepository;
+    private final ProductImageStorageService imageStorageService;
     private final CatalogCacheEvictor catalogCacheEvictor;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -167,7 +183,7 @@ public class CartService {
             Product product = findProduct(request.getProductId());
             validateOnSale(product);
 
-            String requestDesign = normalizeAndValidateCustomDesignData(request.getCustomDesignData());
+            String requestDesign = normalizeAndValidateCustomDesignData(user.getUserId(), request.getCustomDesignData());
 
             // 1. 이미 로드한 스냅샷에서 동일 상품 행 추출
             Optional<CartItem> existingItem = snapshot.items().stream()
@@ -545,7 +561,7 @@ public class CartService {
         );
     }
 
-    private String normalizeAndValidateCustomDesignData(String rawDesignData) {
+    private String normalizeAndValidateCustomDesignData(int userId, String rawDesignData) {
         if (rawDesignData == null || rawDesignData.isBlank()) {
             return null;
         }
@@ -555,15 +571,39 @@ public class CartService {
         }
         try (JsonParser parser = objectMapper.getFactory().createParser(trimmed)) {
             JsonNode parsed = objectMapper.readTree(parser);
-            if (parsed == null || !parsed.isObject() || parser.nextToken() != null) {
+            if (!(parsed instanceof ObjectNode objectNode) || parser.nextToken() != null) {
                 throw new InvalidStateException("커스텀 디자인 데이터 형식이 올바르지 않습니다.");
             }
+            var fieldNames = objectNode.fieldNames();
+            while (fieldNames.hasNext()) {
+                String fieldName = fieldNames.next();
+                if (!ALLOWED_CUSTOM_DESIGN_FIELDS.contains(fieldName)) {
+                    throw new InvalidStateException("허용되지 않는 커스텀 디자인 항목이 포함되어 있습니다.");
+                }
+            }
+            for (String imageField : CUSTOM_DESIGN_IMAGE_FIELDS) {
+                JsonNode urlNode = objectNode.get(imageField);
+                if (urlNode == null || urlNode.isNull()) {
+                    continue;
+                }
+                if (!urlNode.isTextual() || urlNode.asText().isBlank()) {
+                    throw new InvalidStateException("커스텀 디자인 이미지 URL 형식이 올바르지 않습니다.");
+                }
+                String verifiedUrl = imageStorageService.normalizeAndVerifyCustomKeycapImageUrl(urlNode.asText(), userId);
+                objectNode.put(imageField, verifiedUrl);
+            }
+            String normalizedJson = objectMapper.writeValueAsString(objectNode);
+            if (normalizedJson.length() > MAX_CUSTOM_DESIGN_DATA_LENGTH) {
+                throw new InvalidStateException("커스텀 디자인 데이터는 " + MAX_CUSTOM_DESIGN_DATA_LENGTH + "자를 초과할 수 없습니다.");
+            }
+            return normalizedJson;
         } catch (InvalidStateException e) {
+            throw e;
+        } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
             throw new InvalidStateException("커스텀 디자인 데이터 형식이 올바르지 않습니다.");
         }
-        return trimmed;
     }
 
     private void validateBuildOwner(User owner, int userId, String message) {

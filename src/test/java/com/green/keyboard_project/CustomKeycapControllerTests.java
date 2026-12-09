@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -345,6 +346,47 @@ class CustomKeycapControllerTests {
                         .content(objectMapper.writeValueAsString(
                                 Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", "{\"keyType\":\"R1\"}{\"extra\":1}"))))
                 .andExpect(status().isBadRequest());
+
+        // 타인의 미참조 커스텀 키캡 이미지 URL을 장바구니에 첨부 시도 -> 403 차단
+        String stolenDesign = objectMapper.writeValueAsString(
+                Map.of("keyType", "R4", "printImageUrl", uploadedUrl, "previewImageUrl", uploadedUrl));
+        mvc.perform(post("/api/cart")
+                        .cookie(attackerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", stolenDesign))))
+                .andExpect(status().isForbidden());
+
+        // 외부/악성/다른 경로 URL 및 허용되지 않은 필드 차단 -> 400
+        for (String badUrl : List.of(
+                "https://evil.example.com/phishing.png",
+                "javascript:alert(1)",
+                "/uploads/products/" + java.util.UUID.randomUUID() + ".png")) {
+            String badDesign = objectMapper.writeValueAsString(
+                    Map.of("keyType", "R4", "previewImageUrl", badUrl));
+            mvc.perform(post("/api/cart")
+                            .cookie(ownerCookies)
+                            .contentType("application/json")
+                            .content(objectMapper.writeValueAsString(
+                                    Map.of("productId", customProduct.getProductId(), "quantity", 1, "customDesignData", badDesign))))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(post("/api/cart")
+                        .cookie(attackerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1,
+                                        "customDesignData", "{\"keyType\":\"R4\",\"injectedField\":\"" + uploadedUrl + "\"}"))))
+                .andExpect(status().isBadRequest());
+
+        // 타인이 텍스트 필드에 피해자 이미지 경로를 끼워 넣어 저장해도, 원작성자의 이미지 삭제를 방해할 수 없다
+        mvc.perform(post("/api/cart")
+                        .cookie(attackerCookies)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("productId", customProduct.getProductId(), "quantity", 1,
+                                        "customDesignData", "{\"keyType\":\"R4\",\"customText\":\"" + uploadedUrl + "\"}"))))
+                .andExpect(status().isOk());
 
         // 업로더 본인은 정상 삭제 가능
         mvc.perform(delete("/api/custom-keycaps/images")

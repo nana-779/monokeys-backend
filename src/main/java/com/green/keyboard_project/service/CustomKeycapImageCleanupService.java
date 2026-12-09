@@ -1,5 +1,7 @@
 package com.green.keyboard_project.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
@@ -14,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -31,6 +34,7 @@ public class CustomKeycapImageCleanupService {
             Pattern.compile("^[0-9a-fA-F-]{36}\\.(jpg|png|webp)$");
 
     private final ProductImageStorageService imageStorageService;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -148,24 +152,54 @@ public class CustomKeycapImageCleanupService {
     }
 
     private boolean isReferenced(String filename) {
-        // 장바구니에 담겨 있는지 확인
-        Long cartCount = entityManager.createQuery(
-                        "SELECT COUNT(c) FROM CartItem c WHERE c.customDesignData LIKE :pattern",
-                        Long.class
+        String pattern = "%" + filename + "%";
+        // 장바구니에 담겨 있는지 확인 (텍스트 필드의 문자열 위장 차단을 위해 이미지 URL 필드만 검사)
+        List<String> cartDesigns = entityManager.createQuery(
+                        "SELECT c.customDesignData FROM CartItem c WHERE c.customDesignData LIKE :pattern",
+                        String.class
                 )
-                .setParameter("pattern", "%" + filename + "%")
-                .getSingleResult();
-        if (cartCount != null && cartCount > 0) {
+                .setParameter("pattern", pattern)
+                .getResultList();
+        if (anyDesignReferencesImage(cartDesigns, filename)) {
             return true;
         }
         // 이미 결제/주문 완료된 주문 품목에 포함되어 있는지 확인
-        Long orderCount = entityManager.createQuery(
-                        "SELECT COUNT(o) FROM OrderItem o WHERE o.customDesignData LIKE :pattern",
-                        Long.class
+        List<String> orderDesigns = entityManager.createQuery(
+                        "SELECT o.customDesignData FROM OrderItem o WHERE o.customDesignData LIKE :pattern",
+                        String.class
                 )
-                .setParameter("pattern", "%" + filename + "%")
-                .getSingleResult();
-        return orderCount != null && orderCount > 0;
+                .setParameter("pattern", pattern)
+                .getResultList();
+        return anyDesignReferencesImage(orderDesigns, filename);
+    }
+
+    private boolean anyDesignReferencesImage(List<String> designs, String targetFilename) {
+        for (String designJson : designs) {
+            if (designJson == null || designJson.isBlank()) {
+                continue;
+            }
+            try {
+                JsonNode root = objectMapper.readTree(designJson);
+                if (!root.isObject()) {
+                    continue;
+                }
+                if (matchesImageField(root.path("previewImageUrl"), targetFilename)
+                        || matchesImageField(root.path("printImageUrl"), targetFilename)) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesImageField(JsonNode urlNode, String targetFilename) {
+        if (urlNode == null || !urlNode.isTextual()) {
+            return false;
+        }
+        return extractCustomKeycapFilename(urlNode.asText())
+                .map(targetFilename::equals)
+                .orElse(false);
     }
 
     private Optional<String> extractCustomKeycapFilename(String imageUrl) {
