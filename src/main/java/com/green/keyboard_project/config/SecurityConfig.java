@@ -10,6 +10,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.security.authorization.AuthorityAuthorizationManager;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -18,6 +20,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.authentication.session.NullAuthenticatedSessionStrategy;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
@@ -46,7 +49,8 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider jwtTokenProvider,
                                                    AccessTokenBlacklistService blacklistService,
-                                                   @Value("${auth.cookie.secure:true}") boolean secureCookie) throws Exception {
+                                                   @Value("${auth.cookie.secure:true}") boolean secureCookie,
+                                                   @Value("${app.swagger.public-enabled:false}") boolean swaggerPublicEnabled) throws Exception {
         http
                 // ETC-005 CSRF 토큰: XSRF-TOKEN 쿠키와 X-XSRF-TOKEN 헤더 값이 같아야 상태 변경 요청(POST·PUT·PATCH·DELETE) 통과
                 // 인증 쿠키의 SameSite=Lax와 함께 두 겹으로 막음
@@ -104,7 +108,11 @@ public class SecurityConfig {
                         .requestMatchers("/api/builds/**").authenticated()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/products/**", "/uploads/**").permitAll()
-                        .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-resources/**").permitAll()
+                        // Swagger 문서는 로컬 개발(app.swagger.public-enabled=true)에서만 공개하고, 기본(운영) 환경에서는 ADMIN만 접근 허용
+                        .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs", "/v3/api-docs.yaml", "/v3/api-docs/**", "/swagger-resources/**")
+                        .access((authentication, context) -> swaggerPublicEnabled
+                                ? new AuthorizationDecision(true)
+                                : AuthorityAuthorizationManager.<RequestAuthorizationContext>hasRole("ADMIN").authorize(authentication, context))
                         .requestMatchers("/error").permitAll()
                         .requestMatchers("/actuator/health").permitAll()
                         .anyRequest().authenticated()
@@ -134,12 +142,17 @@ public class SecurityConfig {
         return repository;
     }
 
-    // 프론트(3000)에서 쿠키를 포함한 요청 허용
+    // 프론트 단일 출처에서 쿠키를 포함한 요청 허용 (운영 도메인에서는 localhost 루프백을 자동 추가하지 않음)
     @Bean
     public CorsConfigurationSource corsConfigurationSource(
             @Value("${cors.allowed-origin:http://localhost:3000}") String allowedOrigin) {
+        String trimmedOrigin = allowedOrigin.trim();
+        List<String> origins = ("http://localhost:3000".equals(trimmedOrigin) || trimmedOrigin.startsWith("http://localhost:"))
+                ? List.of(trimmedOrigin, "http://127.0.0.1:3000")
+                : List.of(trimmedOrigin);
+
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOriginPatterns(List.of(allowedOrigin, "http://127.0.0.1:3000"));
+        config.setAllowedOriginPatterns(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
         // 다른 출처의 가입 화면에서도 429 응답에 담긴 서버의 재요청 대기 시간을 읽을 수 있게 합니다.
