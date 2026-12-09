@@ -53,10 +53,15 @@ public class LoginAttemptService {
     // LinkedHashMap은 동시 접근에 안전하지 않아서, 기록을 읽고 쓰는 메서드는 한 번에 하나씩만 실행(synchronized)
 
     // 로그인 전에 호출: 잠겨 있으면 429
-    public synchronized void checkNotLocked(String email) {
-        Attempt attempt = attempts.get(key(email));
+    public void checkNotLocked(String email) {
+        checkNotLocked(email, LOCKED_MESSAGE);
+    }
+
+    // 잠겼을 때 429 응답에 담을 문구를 두 번째 값(lockedMessage)으로 받는 버전
+    public synchronized void checkNotLocked(String key, String lockedMessage) {
+        Attempt attempt = attempts.get(key(key));
         if (attempt != null && attempt.lockedUntil() != null && now().isBefore(attempt.lockedUntil())) {
-            throw new TooManyLoginAttemptsException(LOCKED_MESSAGE);
+            throw new TooManyLoginAttemptsException(lockedMessage);
         }
     }
 

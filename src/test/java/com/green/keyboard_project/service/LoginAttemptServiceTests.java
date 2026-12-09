@@ -75,6 +75,17 @@ class LoginAttemptServiceTests {
     }
 
     @Test
+    void lockedMessageCanBeChosenByCaller() {
+        // 비밀번호 확인 잠금처럼 같은 규칙을 다른 키·문구로 재사용할 수 있음
+        failTimes("password-confirm:7", 5);
+        assertThatThrownBy(() -> service.checkNotLocked("password-confirm:7", "다른 문구"))
+                .isInstanceOf(TooManyLoginAttemptsException.class)
+                .hasMessage("다른 문구");
+        // 다른 키(이메일)에는 영향 없음
+        assertThatCode(() -> service.checkNotLocked(EMAIL)).doesNotThrowAnyException();
+    }
+
+    @Test
     void emailIsComparedIgnoringCaseAndSpaces() {
         failTimes("Lock@Example.com ", 5);
         assertThatThrownBy(() -> service.checkNotLocked(EMAIL)).isInstanceOf(TooManyLoginAttemptsException.class);
