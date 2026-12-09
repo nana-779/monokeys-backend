@@ -9,7 +9,7 @@ app:
     directory: ${PRODUCT_IMAGE_DIRECTORY:./uploads/products}
     custom-keycap-directory: ${CUSTOM_KEYCAP_IMAGE_DIRECTORY:./uploads/custom-keycaps}
     public-base-url: ${PRODUCT_IMAGE_BASE_URL:http://localhost:8080}
-  s3:
-    bucket: ${AWS_S3_BUCKET:}
-    region: ${AWS_REGION:ap-northeast-2}
-    base-url: ${AWS_S3_BASE_URL:}
+    s3:
+      bucket: ${AWS_S3_BUCKET:}
+      region: ${AWS_REGION:ap-northeast-2}
+      base-url: ${AWS_S3_BASE_URL:}
