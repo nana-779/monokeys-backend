@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -73,30 +74,9 @@ public class BuildService {
         User owner = resolveActorUser(userId);
 
         // 이미 똑같은 부품 4개 조합으로 만든 빌드가 있다면 새로 INSERT하지 않고 기존 것 반환
-        if (owner != null) {
-            Set<Integer> targetIds = Set.of(
-                    request.getHousingProductId(),
-                    request.getPcbProductId(),
-                    request.getSwitchProductId(),
-                    request.getKeycapProductId()
-            );
-            List<ManualBuild> candidates = manualBuildRepository.findByUser_UserId(owner.getUserId()).stream()
-                    .filter(mb -> mb.isIncludeAssembly() == includeAssembly)
-                    .toList();
-            if (!candidates.isEmpty()) {
-                Map<Integer, Set<Integer>> productIdsByBuild = manualBuildItemRepository
-                        .findWithProductByManualBuildIds(candidates.stream().map(ManualBuild::getManualBuildId).toList())
-                        .stream()
-                        .collect(Collectors.groupingBy(
-                                i -> i.getManualBuild().getManualBuildId(),
-                                Collectors.mapping(i -> i.getProduct().getProductId(), Collectors.toSet())
-                        ));
-                for (ManualBuild mb : candidates) {
-                    if (targetIds.equals(productIdsByBuild.get(mb.getManualBuildId()))) {
-                        return toManualBuildResponse(mb, validated.toItemDtos(), false); // 기존 빌드 재사용
-                    }
-                }
-            }
+        Optional<ManualBuild> sameBuild = findSameManualBuild(owner, validated);
+        if (sameBuild.isPresent()) {
+            return toManualBuildResponse(sameBuild.get(), validated.toItemDtos(), false);
         }
 
         // 일치하는 기존 빌드가 없을 때만 신규 INSERT
@@ -214,30 +194,10 @@ public class BuildService {
         );
         User owner = resolveActorUser(userId);
 
-        if (owner != null) {
-            Set<Integer> targetIds = Set.of(
-                    request.getHousingProductId(),
-                    request.getPcbProductId(),
-                    request.getSwitchProductId(),
-                    request.getKeycapProductId()
-            );
-            List<AutoBuild> candidates = autoBuildRepository.findByUser_UserId(owner.getUserId()).stream()
-                    .filter(ab -> ab.isIncludeAssembly() == includeAssembly)
-                    .toList();
-            if (!candidates.isEmpty()) {
-                Map<Integer, Set<Integer>> productIdsByBuild = autoBuildItemRepository
-                        .findWithProductByAutoBuildIds(candidates.stream().map(AutoBuild::getAutoBuildId).toList())
-                        .stream()
-                        .collect(Collectors.groupingBy(
-                                i -> i.getAutoBuild().getAutoBuildId(),
-                                Collectors.mapping(i -> i.getProduct().getProductId(), Collectors.toSet())
-                        ));
-                for (AutoBuild ab : candidates) {
-                    if (targetIds.equals(productIdsByBuild.get(ab.getAutoBuildId()))) {
-                        return toAutoBuildResponse(ab, validated.toItemDtos(), false);
-                    }
-                }
-            }
+        // 이미 똑같은 부품 4개 조합으로 만든 빌드가 있다면 새로 INSERT하지 않고 기존 것 반환
+        Optional<AutoBuild> sameBuild = findSameAutoBuild(owner, validated);
+        if (sameBuild.isPresent()) {
+            return toAutoBuildResponse(sameBuild.get(), validated.toItemDtos(), false);
         }
 
         return persistNewAutoBuild(owner, normalizeName(request.getBuildName(), DEFAULT_AUTO_BUILD_NAME), request, validated, false);
@@ -377,6 +337,54 @@ public class BuildService {
                 );
             }
         }
+    }
+
+    // ==================== 같은 조합 빌드 찾기 ====================
+
+    // 같은 회원이 같은 부품 4개 + 같은 조립 옵션으로 만든 수동 빌드가 있으면 반환
+    private Optional<ManualBuild> findSameManualBuild(User owner, ValidatedParts validated) {
+        if (owner == null) return Optional.empty();
+        Set<Integer> targetIds = validated.parts().stream()
+                .map(part -> part.product().getProductId())
+                .collect(Collectors.toSet());
+        List<ManualBuild> candidates = manualBuildRepository.findByUser_UserId(owner.getUserId()).stream()
+                .filter(mb -> mb.isIncludeAssembly() == validated.includeAssembly())
+                .toList();
+        if (candidates.isEmpty()) return Optional.empty();
+
+        Map<Integer, Set<Integer>> productIdsByBuild = manualBuildItemRepository
+                .findWithProductByManualBuildIds(candidates.stream().map(ManualBuild::getManualBuildId).toList())
+                .stream()
+                .collect(Collectors.groupingBy(
+                        i -> i.getManualBuild().getManualBuildId(),
+                        Collectors.mapping(i -> i.getProduct().getProductId(), Collectors.toSet())
+                ));
+        return candidates.stream()
+                .filter(mb -> targetIds.equals(productIdsByBuild.get(mb.getManualBuildId())))
+                .findFirst();
+    }
+
+    // 같은 회원이 같은 부품 4개 + 같은 조립 옵션으로 만든 자동 빌드가 있으면 반환
+    private Optional<AutoBuild> findSameAutoBuild(User owner, ValidatedParts validated) {
+        if (owner == null) return Optional.empty();
+        Set<Integer> targetIds = validated.parts().stream()
+                .map(part -> part.product().getProductId())
+                .collect(Collectors.toSet());
+        List<AutoBuild> candidates = autoBuildRepository.findByUser_UserId(owner.getUserId()).stream()
+                .filter(ab -> ab.isIncludeAssembly() == validated.includeAssembly())
+                .toList();
+        if (candidates.isEmpty()) return Optional.empty();
+
+        Map<Integer, Set<Integer>> productIdsByBuild = autoBuildItemRepository
+                .findWithProductByAutoBuildIds(candidates.stream().map(AutoBuild::getAutoBuildId).toList())
+                .stream()
+                .collect(Collectors.groupingBy(
+                        i -> i.getAutoBuild().getAutoBuildId(),
+                        Collectors.mapping(i -> i.getProduct().getProductId(), Collectors.toSet())
+                ));
+        return candidates.stream()
+                .filter(ab -> targetIds.equals(productIdsByBuild.get(ab.getAutoBuildId())))
+                .findFirst();
     }
 
     // ==================== 저장/권한/추천 보조 헬퍼 ====================
