@@ -38,11 +38,11 @@ public class CustomKeycapController {
         if (userId == null) {
             throw new UnauthenticatedException("로그인이 필요합니다.");
         }
-        String imageUrl = imageStorageService.storeCustomKeycap(image);
+        String imageUrl = imageStorageService.storeCustomKeycap(image, userId);
         String previewImageUrl = imageUrl;
         if (previewImage != null && !previewImage.isEmpty()) {
             try {
-                previewImageUrl = imageStorageService.storeCustomKeycap(previewImage);
+                previewImageUrl = imageStorageService.storeCustomKeycap(previewImage, userId);
             } catch (RuntimeException e) {
                 imageStorageService.deleteByUrl(imageUrl);
                 throw e;
@@ -63,7 +63,7 @@ public class CustomKeycapController {
         if (userId == null) {
             throw new UnauthenticatedException("로그인이 필요합니다.");
         }
-        boolean deleted = imageCleanupService.deleteIfUnreferenced(imageUrl);
+        boolean deleted = imageCleanupService.deleteIfUnreferenced(userId, imageUrl);
         return ResponseEntity.ok(ApiResponse.ok(deleted));
     }
 }

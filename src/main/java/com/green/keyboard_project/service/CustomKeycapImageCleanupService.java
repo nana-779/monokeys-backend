@@ -1,5 +1,7 @@
 package com.green.keyboard_project.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
@@ -14,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -31,6 +34,7 @@ public class CustomKeycapImageCleanupService {
             Pattern.compile("^[0-9a-fA-F-]{36}\\.(jpg|png|webp)$");
 
     private final ProductImageStorageService imageStorageService;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -42,10 +46,10 @@ public class CustomKeycapImageCleanupService {
     private boolean cleanupEnabled = true;
 
     /**
-     * 장바구니(cart_item.custom_design_data)에 참조되지 않은 커스텀 키캡 이미지를 즉시 삭제합니다.
+     * 장바구니(cart_item.custom_design_data)에 참조되지 않고 본인이 업로드한 커스텀 키캡 이미지를 즉시 삭제합니다.
      */
     @Transactional(readOnly = true)
-    public boolean deleteIfUnreferenced(String imageUrl) {
+    public boolean deleteIfUnreferenced(int userId, String imageUrl) {
         Optional<String> filenameOpt = extractCustomKeycapFilename(imageUrl);
         if (filenameOpt.isEmpty()) {
             return false;
@@ -54,27 +58,11 @@ public class CustomKeycapImageCleanupService {
         if (isReferenced(filename)) {
             return false;
         }
-        if (imageStorageService.isS3StorageEnabled()) {
-            try {
-                if (imageUrl != null && imageUrl.contains(CUSTOM_KEYCAPS_PREFIX)) {
-                    imageStorageService.deleteByUrl(imageUrl);
-                    return true;
-                }
-                return false;
-            } catch (RuntimeException e) {
-                throw new IllegalStateException("커스텀 키캡 이미지를 삭제할 수 없습니다.", e);
-            }
-        }
-        Path baseDir = imageStorageService.getCustomKeycapDirectory().toAbsolutePath().normalize();
-        Path target = baseDir.resolve(filename).normalize();
-        if (!target.startsWith(baseDir)) {
+        if (!imageStorageService.assertTempImageOwnedByIfPresent(CUSTOM_KEYCAPS_PREFIX, filename, userId)) {
             return false;
         }
-        try {
-            return Files.deleteIfExists(target);
-        } catch (IOException e) {
-            throw new IllegalStateException("커스텀 키캡 이미지를 삭제할 수 없습니다.", e);
-        }
+        imageStorageService.deleteByUrl(imageStorageService.customKeycapImageUrl(filename));
+        return true;
     }
 
     /**
@@ -119,6 +107,7 @@ public class CustomKeycapImageCleanupService {
                     continue;
                 }
                 if (Files.deleteIfExists(file)) {
+                    imageStorageService.deleteCustomKeycapOwnerMetadata(filename);
                     deletedCount++;
                 }
             }
@@ -163,24 +152,54 @@ public class CustomKeycapImageCleanupService {
     }
 
     private boolean isReferenced(String filename) {
-        // 장바구니에 담겨 있는지 확인
-        Long cartCount = entityManager.createQuery(
-                        "SELECT COUNT(c) FROM CartItem c WHERE c.customDesignData LIKE :pattern",
-                        Long.class
+        String pattern = "%" + filename + "%";
+        // 장바구니에 담겨 있는지 확인 (텍스트 필드의 문자열 위장 차단을 위해 이미지 URL 필드만 검사)
+        List<String> cartDesigns = entityManager.createQuery(
+                        "SELECT c.customDesignData FROM CartItem c WHERE c.customDesignData LIKE :pattern",
+                        String.class
                 )
-                .setParameter("pattern", "%" + filename + "%")
-                .getSingleResult();
-        if (cartCount != null && cartCount > 0) {
+                .setParameter("pattern", pattern)
+                .getResultList();
+        if (anyDesignReferencesImage(cartDesigns, filename)) {
             return true;
         }
         // 이미 결제/주문 완료된 주문 품목에 포함되어 있는지 확인
-        Long orderCount = entityManager.createQuery(
-                        "SELECT COUNT(o) FROM OrderItem o WHERE o.customDesignData LIKE :pattern",
-                        Long.class
+        List<String> orderDesigns = entityManager.createQuery(
+                        "SELECT o.customDesignData FROM OrderItem o WHERE o.customDesignData LIKE :pattern",
+                        String.class
                 )
-                .setParameter("pattern", "%" + filename + "%")
-                .getSingleResult();
-        return orderCount != null && orderCount > 0;
+                .setParameter("pattern", pattern)
+                .getResultList();
+        return anyDesignReferencesImage(orderDesigns, filename);
+    }
+
+    private boolean anyDesignReferencesImage(List<String> designs, String targetFilename) {
+        for (String designJson : designs) {
+            if (designJson == null || designJson.isBlank()) {
+                continue;
+            }
+            try {
+                JsonNode root = objectMapper.readTree(designJson);
+                if (!root.isObject()) {
+                    continue;
+                }
+                if (matchesImageField(root.path("previewImageUrl"), targetFilename)
+                        || matchesImageField(root.path("printImageUrl"), targetFilename)) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesImageField(JsonNode urlNode, String targetFilename) {
+        if (urlNode == null || !urlNode.isTextual()) {
+            return false;
+        }
+        return extractCustomKeycapFilename(urlNode.asText())
+                .map(targetFilename::equals)
+                .orElse(false);
     }
 
     private Optional<String> extractCustomKeycapFilename(String imageUrl) {
