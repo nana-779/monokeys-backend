@@ -244,15 +244,14 @@ public class UserService {
     // 세션을 훔친 사람이 비밀번호를 계속 넣어 보며 맞히지 못하게, 로그인과 같은 실패 횟수 제한을 적용합니다.
     // - 세 곳이 회원 번호 하나로 횟수를 같이 셈 (기능을 바꿔 가며 5번씩 시도하는 것 방지)
     // - 15분 안에 5번 틀리면 5분 동안 세 곳 모두 429, 잠겨 있으면 BCrypt 비교 전에 바로 거절
-    // - 맞히면 실패 기록 초기화
+    // - BCrypt 비교 전에 실패 1회를 미리 기록하고, 맞히면 실패 기록 초기화
+    //   (비교 후에 기록하면 동시에 보낸 요청들이 모두 잠금 확인을 통과해 5번 넘게 시도할 수 있음)
     private boolean matchesCurrentPassword(User user, String rawPassword) {
         String key = passwordConfirmKey(user.getUserId());
-        loginAttempts.checkNotLocked(key, PASSWORD_CONFIRM_LOCKED_MESSAGE);
+        loginAttempts.tryAttempt(key, PASSWORD_CONFIRM_LOCKED_MESSAGE);
         boolean matched = passwords.matches(rawPassword, user.getPassword());
         if (matched) {
             loginAttempts.reset(key);
-        } else {
-            loginAttempts.recordFailure(key);
         }
         return matched;
     }

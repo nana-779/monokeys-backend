@@ -55,16 +55,27 @@ public class LoginAttemptService {
     // LinkedHashMap은 동시 접근에 안전하지 않아서, 기록을 읽고 쓰는 메서드는 한 번에 하나씩만 실행(synchronized)
 
     // 로그인 전에 호출: 잠겨 있으면 429
-    public void checkNotLocked(String email) {
-        checkNotLocked(email, LOCKED_MESSAGE);
+    public synchronized void checkNotLocked(String email) {
+        if (isLocked(email)) {
+            throw new TooManyLoginAttemptsException(LOCKED_MESSAGE);
+        }
     }
 
-    // 잠겼을 때 429 응답에 담을 문구를 두 번째 값(lockedMessage)으로 받는 버전
-    public synchronized void checkNotLocked(String key, String lockedMessage) {
-        Attempt attempt = attempts.get(key(key));
-        if (attempt != null && attempt.lockedUntil() != null && now().isBefore(attempt.lockedUntil())) {
+    // 비밀번호를 비교하기 직전에 호출: 잠겨 있으면 429(lockedMessage), 아니면 이번 시도를 실패로 미리 1회 기록
+    // - 확인과 기록을 한 번에(synchronized) 처리해서, 여러 요청이 동시에 와도 5번까지만 비밀번호 비교로 넘어가게 함
+    //   (기록을 비교 뒤로 미루면, 비교하는 사이 동시에 들어온 요청들이 기록 전이라 모두 통과할 수 있음)
+    // - 비밀번호가 맞으면 호출하는 쪽에서 reset()으로 기록을 지움
+    public synchronized void tryAttempt(String key, String lockedMessage) {
+        if (isLocked(key)) {
             throw new TooManyLoginAttemptsException(lockedMessage);
         }
+        recordFailure(key);
+    }
+
+    // 지금 잠겨 있는지 (synchronized 메서드 안에서만 호출)
+    private boolean isLocked(String email) {
+        Attempt attempt = attempts.get(key(email));
+        return attempt != null && attempt.lockedUntil() != null && now().isBefore(attempt.lockedUntil());
     }
 
     // 로그인 실패 시 호출: 횟수 +1, 5번째면 5분 잠금
