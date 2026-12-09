@@ -35,4 +35,10 @@ public record PasswordChangeRequest(
     public boolean isNewPasswordDifferent() {
         return currentPassword == null || newPassword == null || !currentPassword.equals(newPassword);
     }
+
+    // record 기본 toString은 현재·새 비밀번호를 그대로 출력하므로, 로그에 찍혀도 값이 보이지 않게 가림
+    @Override
+    public String toString() {
+        return "PasswordChangeRequest[redacted]";
+    }
 }

@@ -62,7 +62,11 @@ public class GlobalExceptionHandler {
     // 뭐때문에 실패했는지 알려주기위해 resultMessage 출력
     @ExceptionHandler (MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidationError(MethodArgumentNotValidException e) {
-        log.error(e.getMessage(), e);
+        // e.getMessage()에는 사용자가 보낸 값(rejected value)이 들어가 비밀번호·이메일이 로그에 남을 수 있음
+        // → 어떤 필드가 어떤 규칙에 걸렸는지만 남기고, 입력값과 스택트레이스는 기록하지 않음
+        log.warn("입력 검증 실패: {}", e.getBindingResult().getFieldErrors().stream()
+                .map(error -> error.getField() + "(" + error.getCode() + ")")
+                .toList());
         String resultMessage = "";
         List<FieldError> errors = e.getBindingResult().getFieldErrors();
         for (FieldError error : errors) {
