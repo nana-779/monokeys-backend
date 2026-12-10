@@ -64,7 +64,7 @@ jobs:
           # 이번 커밋의 고유 해시값 (버전 추적·롤백용 태그)
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          # 현재 폴더(.)의 Dockerfile로 이미지 1개를 빌드하고 latest, 커밋해시 태그 2개를 붙임
+          # 현재 폴더(.)의 Dockerfile로 이미지 1개를 빌드하고 깃 커밋해시 태그를 붙임
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
           # 커밋 해시 태그 푸시
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
