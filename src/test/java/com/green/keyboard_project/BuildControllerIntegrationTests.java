@@ -340,6 +340,85 @@ class BuildControllerIntegrationTests {
     }
 
     @Test
+    void updateManualBuildReusesSameCombinationInsteadOfCopyingAgain() throws Exception {
+        Cookie[] cookies = signupAndLogin("cow-reuse@example.com");
+        User user = userRepository.findByEmail("cow-reuse@example.com").orElseThrow();
+
+        // 원본 빌드를 만들고 장바구니에 담아 둠 (수정 시 Copy-on-Write 대상)
+        String createdJson = mvc.perform(post("/api/builds/manual")
+                        .cookie(cookies)
+                        .contentType("application/json")
+                        .content(manualBuildBody("원본 빌드", switchLinear5Pin)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        int originalBuildId = objectMapper.readTree(createdJson).get("data").get("buildId").asInt();
+
+        CartItem cartItem = new CartItem();
+        cartItem.setUser(user);
+        cartItem.setManualBuild(manualBuildRepository.findById(originalBuildId).orElseThrow());
+        cartItem.setQuantity(1);
+        cartItem.setCreatedAt(LocalDateTime.now());
+        cartItem.setUpdatedAt(LocalDateTime.now());
+        cartItemRepository.saveAndFlush(cartItem);
+
+        long buildCountBefore = manualBuildRepository.count();
+
+        // 1) 처음 보는 조합으로 수정 -> 새 빌드 1개 복사 (copiedOnWrite = true)
+        String firstJson = mvc.perform(put("/api/builds/manual/" + originalBuildId)
+                        .cookie(cookies)
+                        .contentType("application/json")
+                        .content(manualBuildBody("스위치 바꾼 빌드", switchTactile3Pin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.copiedOnWrite").value(true))
+                .andReturn().getResponse().getContentAsString();
+        int copiedBuildId = objectMapper.readTree(firstJson).get("data").get("buildId").asInt();
+        assertThat(copiedBuildId).isNotEqualTo(originalBuildId);
+
+        // 2) 같은 수정 요청을 한 번 더 보냄 -> 새로 복사하지 않고 1)의 빌드 재사용
+        mvc.perform(put("/api/builds/manual/" + originalBuildId)
+                        .cookie(cookies)
+                        .contentType("application/json")
+                        .content(manualBuildBody("스위치 바꾼 빌드", switchTactile3Pin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.buildId").value(copiedBuildId))
+                .andExpect(jsonPath("$.data.copiedOnWrite").value(true));
+        assertThat(manualBuildRepository.count()).isEqualTo(buildCountBefore + 1);
+
+        // 3) 원본과 같은 조합으로 이름만 바꿔 수정 -> 원본 번호 그대로, 이름만 변경 (copiedOnWrite = false)
+        mvc.perform(put("/api/builds/manual/" + originalBuildId)
+                        .cookie(cookies)
+                        .contentType("application/json")
+                        .content(manualBuildBody("이름만 바꾼 빌드", switchLinear5Pin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.buildId").value(originalBuildId))
+                .andExpect(jsonPath("$.data.copiedOnWrite").value(false))
+                .andExpect(jsonPath("$.data.buildName").value("이름만 바꾼 빌드"));
+        assertThat(manualBuildRepository.count()).isEqualTo(buildCountBefore + 1);
+        // 장바구니에 담긴 원본도 이름만 바뀌어 저장됨 (주문 내역은 주문 당시 이름 사본을 써서 영향 없음)
+        assertThat(manualBuildRepository.findById(originalBuildId).orElseThrow().getBuildName()).isEqualTo("이름만 바꾼 빌드");
+    }
+
+    // 87 하우징 + 87 무선 기판 + 지정 스위치 + PBT 키캡, 조립 대행 포함 수동 빌드 요청 본문
+    private String manualBuildBody(String buildName, Product switchPart) {
+        return """
+                {
+                  "buildName": "%s",
+                  "housingProductId": %d,
+                  "pcbProductId": %d,
+                  "switchProductId": %d,
+                  "keycapProductId": %d,
+                  "includeAssembly": true
+                }
+                """.formatted(
+                buildName,
+                housing87.getProductId(),
+                pcb87Wireless.getProductId(),
+                switchPart.getProductId(),
+                keycapPbt.getProductId()
+        );
+    }
+
+    @Test
     void recommendAndSaveAutoBuildAndEnforceOwnership() throws Exception {
         Cookie[] ownerCookies = signupAndLogin("owner@example.com");
         Cookie[] otherCookies = signupAndLogin("other@example.com");
