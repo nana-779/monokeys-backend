@@ -106,6 +106,22 @@ class PasswordAttemptLimitIntegrationTests {
         assertThat(user.isDeleted()).isFalse();
     }
 
+    @Test void showsFailedCountAndRemainingAttempts() throws Exception {
+        int id = createMember();
+        loginAs(id);
+        verify("Wrong123").andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.failedCount").value(1))
+                .andExpect(jsonPath("$.data.remainingAttempts").value(4))
+                .andExpect(jsonPath("$.data.maxAttempts").value(5));
+        change("Wrong123").andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.message").value("현재 비밀번호가 일치하지 않습니다. (2/5회 실패, 남은 시도 3회)"));
+        withdraw("Wrong123").andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.message").value("비밀번호가 일치하지 않습니다. (3/5회 실패, 남은 시도 2회)"));
+        verify(password).andExpect(jsonPath("$.data.verified").value(true))
+                .andExpect(jsonPath("$.data.failedCount").value(0))
+                .andExpect(jsonPath("$.data.remainingAttempts").value(5));
+    }
+
     @Test void correctPasswordResetsFailures() throws Exception {
         int id = createMember();
         loginAs(id);

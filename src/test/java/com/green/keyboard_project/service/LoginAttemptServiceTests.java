@@ -100,6 +100,19 @@ class LoginAttemptServiceTests {
     }
 
     @Test
+    void tryAttemptReturnsCumulativeCount() {
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(1);
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(2);
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(3);
+
+        service.reset(KEY);                                        // 비밀번호가 맞았을 때
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(1);  // 처음부터 다시
+
+        clock.advance(Duration.ofMinutes(16));                     // 15분 넘게 지나면
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(1);  // 기록이 만료돼 다시 1
+    }
+
+    @Test
     void resetAfterSuccessfulAttemptClearsCount() {
         for (int i = 0; i < 4; i++) service.tryAttempt(KEY, "잠김");
         service.reset(KEY); // 비밀번호가 맞았을 때
