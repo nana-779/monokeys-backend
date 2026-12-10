@@ -8,6 +8,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -72,6 +80,73 @@ class LoginAttemptServiceTests {
         service.reset(EMAIL);
         service.recordFailure(EMAIL);
         assertThatCode(() -> service.checkNotLocked(EMAIL)).doesNotThrowAnyException();
+    }
+
+    // ===== tryAttempt: 비밀번호 비교 전에 시도를 미리 세는 방식 =====
+
+    private static final String KEY = "password-confirm:7";
+
+    @Test
+    void tryAttemptAllowsFiveThenLocksWithGivenMessage() {
+        for (int i = 0; i < LoginAttemptService.MAX_FAILURES; i++) {
+            assertThatCode(() -> service.tryAttempt(KEY, "다른 문구")).doesNotThrowAnyException();
+        }
+        // 5번 시도한 뒤에는 넘긴 문구로 429
+        assertThatThrownBy(() -> service.tryAttempt(KEY, "다른 문구"))
+                .isInstanceOf(TooManyLoginAttemptsException.class)
+                .hasMessage("다른 문구");
+        // 다른 키(이메일)에는 영향 없음
+        assertThatCode(() -> service.checkNotLocked(EMAIL)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void tryAttemptReturnsCumulativeCount() {
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(1);
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(2);
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(3);
+
+        service.reset(KEY);                                        // 비밀번호가 맞았을 때
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(1);  // 처음부터 다시
+
+        clock.advance(Duration.ofMinutes(16));                     // 15분 넘게 지나면
+        assertThat(service.tryAttempt(KEY, "잠김")).isEqualTo(1);  // 기록이 만료돼 다시 1
+    }
+
+    @Test
+    void resetAfterSuccessfulAttemptClearsCount() {
+        for (int i = 0; i < 4; i++) service.tryAttempt(KEY, "잠김");
+        service.reset(KEY); // 비밀번호가 맞았을 때
+        for (int i = 0; i < 4; i++) service.tryAttempt(KEY, "잠김");
+        assertThatCode(() -> service.tryAttempt(KEY, "잠김")).doesNotThrowAnyException();
+    }
+
+    @Test
+    void concurrentAttemptsPassAtMostFiveTimes() throws Exception {
+        // 요청 20개를 동시에 출발시켜도 비밀번호 비교까지 갈 수 있는 건 정확히 5개
+        int requests = 20;
+        ExecutorService pool = Executors.newFixedThreadPool(requests);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger passed = new AtomicInteger();
+        List<Future<?>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < requests; i++) {
+                results.add(pool.submit(() -> {
+                    start.await(); // 모든 스레드가 준비될 때까지 기다렸다가 한꺼번에 출발
+                    try {
+                        service.tryAttempt(KEY, "잠김");
+                        passed.incrementAndGet();
+                    } catch (TooManyLoginAttemptsException ignored) {
+                        // 잠겨서 거절된 요청
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> result : results) result.get(5, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(passed.get()).isEqualTo(LoginAttemptService.MAX_FAILURES);
     }
 
     @Test
