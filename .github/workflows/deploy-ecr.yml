@@ -76,7 +76,7 @@ jobs:
         id: check-sha
         run: |
           git fetch origin main --depth=1
-          LATEST_SHA=$(git rev-parse origin/main)
+          LATEST_SHA=$(git rev-parse FETCH_HEAD)
           echo "Current SHA: ${{ github.sha }}"
           echo "Latest remote SHA: $LATEST_SHA"
           if [ "${{ github.sha }}" != "$LATEST_SHA" ]; then
