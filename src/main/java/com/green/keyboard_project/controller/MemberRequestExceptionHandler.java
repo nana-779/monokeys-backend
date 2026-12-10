@@ -1,12 +1,14 @@
 package com.green.keyboard_project.controller;
 
 import com.green.keyboard_project.dto.ApiResponse;
+import com.green.keyboard_project.exceptions.TooManyRequestsException;
 import com.green.keyboard_project.service.email.EmailVerificationException;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.Ordered;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -43,5 +45,13 @@ public class MemberRequestExceptionHandler {
         }
         return response.body(ApiResponse.<VerificationError>builder().success(false)
                 .message(error.getMessage()).data(new VerificationError(error.code().name())).build());
+    }
+
+    // 이메일 중복 확인 요청이 너무 많을 때: 429 + 다시 시도할 수 있을 때까지 남은 초(Retry-After)
+    @ExceptionHandler(TooManyRequestsException.class)
+    public ResponseEntity<ApiResponse<Void>> tooManyRequests(TooManyRequestsException error) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(error.getRetryAfterSeconds()))
+                .body(ApiResponse.fail(error.getMessage()));
     }
 }

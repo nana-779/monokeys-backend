@@ -5,11 +5,13 @@ import com.green.keyboard_project.config.kakao.KakaoClient;
 import com.green.keyboard_project.config.kakao.KakaoLoginException;
 import com.green.keyboard_project.dto.*;
 import com.green.keyboard_project.dto.auth.UserResponse;
+import com.green.keyboard_project.service.EmailCheckRateLimiter;
 import com.green.keyboard_project.service.KakaoAuthService;
 import com.green.keyboard_project.service.UserService;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
 import com.green.keyboard_project.security.AuthCookieFactory;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 
@@ -29,17 +31,20 @@ public class UserController {
     private final AuthCookieFactory cookies;
     private final KakaoAuthService kakaoAuth;
     private final KakaoClient kakaoClient;
+    private final EmailCheckRateLimiter emailCheckLimiter;
 
     public UserController(
             UserService users,
             AuthCookieFactory cookies,
             KakaoAuthService kakaoAuth,
-            KakaoClient kakaoClient
+            KakaoClient kakaoClient,
+            EmailCheckRateLimiter emailCheckLimiter
     ) {
         this.users = users;
         this.cookies = cookies;
         this.kakaoAuth = kakaoAuth;
         this.kakaoClient = kakaoClient;
+        this.emailCheckLimiter = emailCheckLimiter;
     }
 
     // 회원가입
@@ -52,10 +57,14 @@ public class UserController {
     }
 
     // 이메일 중복 확인
+    // - DB 조회 전에 IP별 요청 횟수부터 확인 (가입 여부 대량 조회 방지, 초과 시 429)
     @GetMapping("/api/auth/check-email")
     public ApiResponse<EmailAvailabilityResponse> checkEmail(
-            @Valid @ModelAttribute SignupEmailRequest request
+            @Valid @ModelAttribute SignupEmailRequest request,
+            HttpServletRequest httpRequest
     ) {
+        // 사용자에게 직접 받은 X-Forwarded-For 값은 믿지 않고, 실제 연결 IP를 사용 (이메일 인증 발송과 같은 방식)
+        emailCheckLimiter.acquire(httpRequest.getRemoteAddr());
         return ApiResponse.ok(
                 new EmailAvailabilityResponse(
                         users.isEmailAvailable(request.email())

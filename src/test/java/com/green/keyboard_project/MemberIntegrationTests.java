@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.*;
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -292,6 +293,28 @@ class MemberIntegrationTests {
         assertThat(passwords.matches(password, jdbc.queryForObject("SELECT password FROM users WHERE email=?", String.class, email))).isTrue();
     }
 
+
+    // 같은 IP에서 1분에 20번을 넘게 중복 확인하면 429와 Retry-After를 받음
+    // (다른 테스트의 중복 확인 횟수와 섞이지 않도록 이 테스트 전용 IP 사용)
+    @Test void checkEmailIsRateLimitedPerIp() throws Exception {
+        String ip = "203.0.113.10";
+        for (int i = 0; i < 20; i++) {
+            secured.perform(get("/api/auth/check-email").param("email", email)
+                            .with(request -> { request.setRemoteAddr(ip); return request; }))
+                    .andExpect(status().isOk());
+        }
+        secured.perform(get("/api/auth/check-email").param("email", email)
+                        .with(request -> { request.setRemoteAddr(ip); return request; }))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"))
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andExpect(jsonPath("$.success").value(false));
+
+        // 다른 IP는 계속 조회 가능
+        secured.perform(get("/api/auth/check-email").param("email", email)
+                        .with(request -> { request.setRemoteAddr("203.0.113.11"); return request; }))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.available").value(true));
+    }
 
     @Test void validatesSignupAndRejectsDuplicateEmail() throws Exception {
         secured.perform(post("/api/users/signup").contentType("application/json").content(json().replace("Keyboard123", "short1")))
