@@ -80,12 +80,13 @@ public class UserController {
             @AuthenticationPrincipal Integer userId,
             @Valid @RequestBody WithdrawalPasswordRequest request
     ) {
+        var check = users.verifyPasswordWithAttempts(userId(userId), request.password());
         return ApiResponse.ok(
                 new WithdrawalPasswordResponse(
-                        users.verifyPassword(
-                                userId(userId),
-                                request.password()
-                        )
+                        check.matched(),
+                        check.failedCount(),
+                        check.remainingAttempts(),
+                        check.maxAttempts()
                 )
         );
     }

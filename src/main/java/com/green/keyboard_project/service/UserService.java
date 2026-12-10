@@ -122,6 +122,14 @@ public class UserService {
         return checkCurrentPassword(user, password).matched();
     }
 
+    // 비밀번호 재확인 + 틀린 횟수 안내용: 탈퇴 전 재확인 API가 사용
+    @Transactional(readOnly = true)
+    public PasswordCheck verifyPasswordWithAttempts(int userId, String password) {
+        User user = users.findById(userId).orElseThrow(UserService::inactive);
+        requirePasswordMember(user);
+        return checkCurrentPassword(user, password);
+    }
+
     // 기존 호출(테스트 등) 호환용: 토큰 없이 부르면 블랙리스트 등록은 건너뜁니다.
     @Transactional
     public void withdraw(int userId, String password) {
@@ -261,6 +269,8 @@ public class UserService {
 
     // 비밀번호 확인 결과: 일치 여부와, 틀린 경우 지금까지 틀린 누적 횟수
     public record PasswordCheck(boolean matched, int failedCount) {
+        public int maxAttempts() { return LoginAttemptService.MAX_FAILURES; }
+        public int remainingAttempts() { return Math.max(0, maxAttempts() - failedCount); }
     }
 
     // 틀렸을 때 안내 문구: 틀린 횟수와 남은 횟수(다 틀리면 잠금 안내)
