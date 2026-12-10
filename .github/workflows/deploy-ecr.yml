@@ -69,8 +69,24 @@ jobs:
           # 커밋 해시 태그 푸시
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
+      # 7-0. ECS 배포 직전 원격 브랜치 최신 SHA와 일치하는지 확인
+      - name: Check if current SHA is latest on remote branch
+        id: check-sha
+        run: |
+          git fetch origin ${{ github.ref_name }} --depth=1
+          LATEST_SHA=$(git rev-parse origin/${{ github.ref_name }})
+          echo "Current SHA: ${{ github.sha }}"
+          echo "Latest remote SHA: $LATEST_SHA"
+          if [ "${{ github.sha }}" != "$LATEST_SHA" ]; then
+            echo "더 최신 커밋이 원격 브랜치에 존재하므로 현재 커밋의 ECS 배포를 건너뜁니다."
+            echo "should_deploy=false" >> $GITHUB_OUTPUT
+          else
+            echo "should_deploy=true" >> $GITHUB_OUTPUT
+          fi
+
       # 7-1. 현재 실행 중인 ECS 태스크 정의(monokeys-td) JSON 내려받기
       - name: Download task definition
+        if: steps.check-sha.outputs.should_deploy == 'true'
         run: |
           aws ecs describe-task-definition \
             --task-definition monokeys-td \
@@ -80,17 +96,19 @@ jobs:
       # 7-2. 태스크 정의의 이미지 주소를 방금 올린 커밋 해시 이미지로 교체
       - name: Fill in the new image ID in the Amazon ECS task definition
         id: task-def
+        if: steps.check-sha.outputs.should_deploy == 'true'
         uses: aws-actions/amazon-ecs-render-task-definition@v1
         with:
           task-definition: task-definition.json
           container-name: monokeys-server
           image: ${{ steps.login-ecr.outputs.registry }}/monokeys:${{ github.sha }}
 
-      # 7-3. 새 태스크 정의 개정을 등록하고 ECS 서비스에 배포
+      # 7-3. 새 태스크 정의 개정을 등록하고 ECS 서비스 안정화까지 대기하며 배포
       - name: Deploy Amazon ECS task definition
+        if: steps.check-sha.outputs.should_deploy == 'true'
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2
         with:
           task-definition: ${{ steps.task-def.outputs.task-definition }}
           service: monokeys-td-service-u9haja2y
           cluster: monokeys-cluster
-          wait-for-service-stability: false
+          wait-for-service-stability: true
