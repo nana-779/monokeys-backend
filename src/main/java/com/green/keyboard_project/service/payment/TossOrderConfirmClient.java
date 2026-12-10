@@ -52,29 +52,41 @@ public class TossOrderConfirmClient {
     public record Approval(Payment.PaymentMethodType method, ApprovalStatus status) {}
 
     private final String secretKey;
-    private final RestClient restClient;
+    private final RestClient confirmRestClient;
+    private final RestClient lookupRestClient;
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
     @Autowired
     public TossOrderConfirmClient(
-            @Value("${TOSS_PAYMENTS_SECRET_KEY:${toss.payments.secret-key:}}") String secretKey
+            @Value("${TOSS_PAYMENTS_SECRET_KEY:${toss.payments.secret-key:}}") String secretKey,
+            @Value("${toss.payments.confirm.read-timeout-seconds:60}") long confirmReadTimeoutSeconds,
+            @Value("${toss.payments.lookup.read-timeout-seconds:15}") long lookupReadTimeoutSeconds
     ) {
-        this(secretKey, createRestClient());
+        this(secretKey, createRestClient(confirmReadTimeoutSeconds), createRestClient(lookupReadTimeoutSeconds));
     }
 
     TossOrderConfirmClient(String secretKey, RestClient restClient) {
-        this.secretKey = secretKey != null ? secretKey.trim() : "";
-        this.restClient = restClient.mutate().baseUrl(BASE_URL).defaultHeaders(headers ->
-                headers.setBasicAuth(this.secretKey, "", StandardCharsets.UTF_8)).build();
+        this(secretKey, restClient, restClient);
     }
 
-    private static RestClient createRestClient() {
+    private TossOrderConfirmClient(String secretKey, RestClient confirmRestClient, RestClient lookupRestClient) {
+        this.secretKey = secretKey != null ? secretKey.trim() : "";
+        this.confirmRestClient = configureDefaults(confirmRestClient, this.secretKey);
+        this.lookupRestClient = configureDefaults(lookupRestClient, this.secretKey);
+    }
+
+    private static RestClient configureDefaults(RestClient restClient, String secretKey) {
+        return restClient.mutate().baseUrl(BASE_URL).defaultHeaders(headers ->
+                headers.setBasicAuth(secretKey, "", StandardCharsets.UTF_8)).build();
+    }
+
+    private static RestClient createRestClient(long readTimeoutSeconds) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(Duration.ofSeconds(60));
+        requestFactory.setReadTimeout(Duration.ofSeconds(Math.max(1L, readTimeoutSeconds)));
 
         return RestClient.builder()
                 .requestFactory(requestFactory)
@@ -91,7 +103,7 @@ public class TossOrderConfirmClient {
         }
 
         try {
-            String responseBody = restClient.post()
+            String responseBody = confirmRestClient.post()
                     .uri("/v1/payments/confirm")
                     .header("Idempotency-Key", orderNumber)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -118,7 +130,7 @@ public class TossOrderConfirmClient {
     public Approval lookupCompletedPayment(String paymentKey, String orderNumber, int amount) {
         if (secretKey.isBlank()) throw uncertain(orderNumber, "lookup credentials unavailable");
         try {
-            var response = TossPaymentLookup.byKey(restClient, paymentKey);
+            var response = TossPaymentLookup.byKey(lookupRestClient, paymentKey);
             if (response.getStatusCode().value() != 200) throw uncertain(orderNumber, "unexpected lookup status");
             return validate(response.getBody(), paymentKey, orderNumber, amount, false);
         } catch (RestClientException | JacksonException failure) {
@@ -135,7 +147,7 @@ public class TossOrderConfirmClient {
             return LookupOutcome.UNCERTAIN;
         }
         try {
-            var response = TossPaymentLookup.byKey(restClient, paymentKey);
+            var response = TossPaymentLookup.byKey(lookupRestClient, paymentKey);
             if (response.getStatusCode().value() != 200) {
                 return LookupOutcome.UNCERTAIN;
             }
