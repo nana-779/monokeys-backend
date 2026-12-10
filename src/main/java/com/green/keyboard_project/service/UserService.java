@@ -119,7 +119,7 @@ public class UserService {
     public boolean verifyPassword(int userId, String password) {
         User user = users.findById(userId).orElseThrow(UserService::inactive);
         requirePasswordMember(user);
-        return matchesCurrentPassword(user, password);
+        return checkCurrentPassword(user, password).matched();
     }
 
     // 기존 호출(테스트 등) 호환용: 토큰 없이 부르면 블랙리스트 등록은 건너뜁니다.
@@ -133,8 +133,9 @@ public class UserService {
     public void withdraw(int userId, String password, String accessToken) {
         User user = users.findByIdForWithdrawal(userId).orElseThrow(UserService::inactive);
         WithdrawalAuth auth = requirePasswordMember(user);
-        if (!matchesCurrentPassword(user, password)) {
-            throw new AuthorizationFailureException("비밀번호가 일치하지 않습니다.");
+        PasswordCheck check = checkCurrentPassword(user, password);
+        if (!check.matched()) {
+            throw new AuthorizationFailureException(mismatchMessage("비밀번호가 일치하지 않습니다.", check.failedCount()));
         }
         completeWithdrawal(user, auth, accessToken);
     }
@@ -231,8 +232,9 @@ public class UserService {
     public void changePassword(int userId, PasswordChangeRequest request, String accessToken) {
         User user = users.findById(userId).orElseThrow(UserService::inactive);
         WithdrawalAuth auth = requirePasswordMember(user);
-        if (!matchesCurrentPassword(user, request.currentPassword())) {
-            throw new AuthorizationFailureException("현재 비밀번호가 일치하지 않습니다.");
+        PasswordCheck check = checkCurrentPassword(user, request.currentPassword());
+        if (!check.matched()) {
+            throw new AuthorizationFailureException(mismatchMessage("현재 비밀번호가 일치하지 않습니다.", check.failedCount()));
         }
         user.setPassword(passwords.encode(request.newPassword()));
         user.setUpdatedAt(now());
@@ -246,14 +248,28 @@ public class UserService {
     // - 15분 안에 5번 틀리면 5분 동안 세 곳 모두 429, 잠겨 있으면 BCrypt 비교 전에 바로 거절
     // - BCrypt 비교 전에 실패 1회를 미리 기록하고, 맞히면 실패 기록 초기화
     //   (비교 후에 기록하면 동시에 보낸 요청들이 모두 잠금 확인을 통과해 5번 넘게 시도할 수 있음)
-    private boolean matchesCurrentPassword(User user, String rawPassword) {
+    private PasswordCheck checkCurrentPassword(User user, String rawPassword) {
         String key = passwordConfirmKey(user.getUserId());
-        loginAttempts.tryAttempt(key, PASSWORD_CONFIRM_LOCKED_MESSAGE);
+        int attempts = loginAttempts.tryAttempt(key, PASSWORD_CONFIRM_LOCKED_MESSAGE);
         boolean matched = passwords.matches(rawPassword, user.getPassword());
         if (matched) {
             loginAttempts.reset(key);
+            return new PasswordCheck(true, 0);
         }
-        return matched;
+        return new PasswordCheck(false, attempts);
+    }
+
+    // 비밀번호 확인 결과: 일치 여부와, 틀린 경우 지금까지 틀린 누적 횟수
+    public record PasswordCheck(boolean matched, int failedCount) {
+    }
+
+    // 틀렸을 때 안내 문구: 틀린 횟수와 남은 횟수(다 틀리면 잠금 안내)
+    static String mismatchMessage(String base, int failedCount) {
+        int max = LoginAttemptService.MAX_FAILURES;
+        if (failedCount >= max) {
+            return base + " (" + failedCount + "/" + max + "회 실패, 5분 후 다시 시도해 주세요.)";
+        }
+        return base + " (" + failedCount + "/" + max + "회 실패, 남은 시도 " + (max - failedCount) + "회)";
     }
 
     // 실패 횟수를 셀 때 쓰는 키. 로그인 기록은 이메일(항상 '@' 포함)을 키로 쓰므로 '@'가 없는 이 키와 겹치지 않음
