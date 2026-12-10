@@ -20,7 +20,7 @@ import java.util.Map;
 @Service
 public class LoginAttemptService {
 
-    static final int MAX_FAILURES = 5;
+    public static final int MAX_FAILURES = 5;
     static final Duration FAILURE_WINDOW = Duration.ofMinutes(15);
     static final Duration LOCK_DURATION = Duration.ofMinutes(5);
     // 보관할 수 있는 이메일 기록의 최대 개수 (가짜 이메일을 대량으로 보내도 메모리가 일정 이상 늘지 않게)
@@ -61,15 +61,17 @@ public class LoginAttemptService {
         }
     }
 
-    // 비밀번호를 비교하기 직전에 호출: 잠겨 있으면 429(lockedMessage), 아니면 이번 시도를 실패로 미리 1회 기록
+    // 비밀번호를 비교하기 직전에 호출: 잠겨 있으면 429(lockedMessage), 아니면 이번 시도를 실패로 미리 1회 기록하고 누적 횟수를 반환
     // - 확인과 기록을 한 번에(synchronized) 처리해서, 여러 요청이 동시에 와도 5번까지만 비밀번호 비교로 넘어가게 함
     //   (기록을 비교 뒤로 미루면, 비교하는 사이 동시에 들어온 요청들이 기록 전이라 모두 통과할 수 있음)
-    // - 비밀번호가 맞으면 호출하는 쪽에서 reset()으로 기록을 지움
-    public synchronized void tryAttempt(String key, String lockedMessage) {
+    // - 반환값: 이번 시도까지 포함한 누적 횟수. 비밀번호가 틀리면 이 값이 그대로 누적 실패 횟수가 됨
+    // - 비밀번호가 맞으면 호출하는 쪽에서 reset()으로 기록을 지움 (이때 반환값은 쓰지 않음)
+    public synchronized int tryAttempt(String key, String lockedMessage) {
         if (isLocked(key)) {
             throw new TooManyLoginAttemptsException(lockedMessage);
         }
         recordFailure(key);
+        return attempts.get(key(key)).failures();
     }
 
     // 지금 잠겨 있는지 (synchronized 메서드 안에서만 호출)
