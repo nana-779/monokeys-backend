@@ -72,10 +72,10 @@ jobs:
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
       # 7. ECS 서비스에 새 이미지로 태스크 교체(새 배포 강제) 요청
-#      - name: Deploy to Amazon ECS
-#        run: |
-#          aws ecs update-service \
-#            --cluster monokeys-cluster \
-#            --service monokeys-td-service-u9haja2y \
-#            --force-new-deployment \
-#            --region ap-northeast-2
+      - name: Deploy to Amazon ECS
+        run: |
+          aws ecs update-service \
+            --cluster monokeys-cluster \
+            --service monokeys-td-service-u9haja2y \
+            --force-new-deployment \
+            --region ap-northeast-2
