@@ -71,11 +71,28 @@ jobs:
           # 커밋 해시 태그 푸시 (용량 중복 없이 이름표만 추가)
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
-      # 7. ECS 서비스에 새 이미지로 태스크 교체(새 배포 강제) 요청
-      - name: Deploy to Amazon ECS
+      # 7-1. 현재 실행 중인 ECS 태스크 정의(monokeys-td) JSON 내려받기
+      - name: Download task definition
         run: |
-          aws ecs update-service \
-            --cluster monokeys-cluster \
-            --service monokeys-td-service-u9haja2y \
-            --force-new-deployment \
-            --region ap-northeast-2
+          aws ecs describe-task-definition \
+            --task-definition monokeys-td \
+            --query taskDefinition \
+            --region ap-northeast-2 > task-definition.json
+
+      # 7-2. 태스크 정의의 이미지 주소를 방금 올린 커밋 해시 이미지로 교체
+      - name: Fill in the new image ID in the Amazon ECS task definition
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: monokeys-server
+          image: ${{ steps.login-ecr.outputs.registry }}/monokeys:${{ github.sha }}
+
+      # 7-3. 새 태스크 정의 개정을 등록하고 ECS 서비스에 배포
+      - name: Deploy Amazon ECS task definition
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          service: monokeys-td-service-u9haja2y
+          cluster: monokeys-cluster
+          wait-for-service-stability: false
