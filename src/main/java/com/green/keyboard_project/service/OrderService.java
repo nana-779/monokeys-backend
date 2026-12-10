@@ -437,6 +437,12 @@ public class OrderService {
     // DB 커밋 중 실패해도 콜백 밖에서 감지합니다. PG 호출 뒤 실패하면 별도 트랜잭션에서 조회만 합니다.
     private OrderResponse processPayment(Integer userId, String orderNumber, String paymentKey, int amount,
                                          boolean lookupOnly) {
+        if (userId == null) {
+            throw new UnauthenticatedException("결제 승인을 진행하려면 로그인이 필요합니다.");
+        }
+        if (orderNumber == null || orderNumber.isBlank() || paymentKey == null || paymentKey.isBlank() || amount <= 0) {
+            throw new InvalidStateException("결제 요청 정보가 올바르지 않습니다.");
+        }
         var attempt = new PaymentAttempt();
         try {
             OrderResponse response = new TransactionTemplate(transactionManager).execute(status -> {
@@ -624,35 +630,38 @@ public class OrderService {
     /**
      * 결제 실패시 실패(FAILED)로 변경 및 결제 취소시 DB에서 삭제
      */
-    @Transactional
     public void failPayment(Integer userId, String orderNumber, String code, String reason) {
         if (userId == null) {
             throw new UnauthenticatedException("결제 취소를 진행하려면 로그인이 필요합니다.");
         }
-        findOrderForCancellation(orderNumber).ifPresent(order -> {
-            // 본인 주문이 아니면 취소 불가
-            if (order.getUser() == null || !Objects.equals(order.getUser().getUserId(), userId)) {
-                throw new AuthorizationFailureException("본인의 주문만 취소 처리할 수 있습니다.");
-            }
-            if (order.getOrderStatus() == Order.OrderStatusType.PENDING) {
-                if (unresolvedApprovals.containsKey(orderNumber)) throw new ResourceConflictException(PAYMENT_REVIEW);
-                if (paymentRepository.findByOrder_OrderId(order.getOrderId()).isPresent()) {
-                    throw new InvalidStateException("결제 기록이 있는 주문입니다. 주문 내역을 확인해 주세요.");
-                }
-                // 이전 프론트의 승인 오류 통지에는 타임아웃도 포함됩니다. 확정 실패는 승인에서 직접 저장합니다.
-                if (code != null && UNCONFIRMED_FAILURE_CODES.contains(code.toUpperCase(Locale.ROOT))) return;
-                boolean isUserCancel = "USER_CANCEL".equalsIgnoreCase(code)
-                        || "PAY_PROCESS_CANCELED".equalsIgnoreCase(code)
-                        || "WIDGET_NOT_READY".equalsIgnoreCase(code);
-                if (isUserCancel) {
-                    // 결제 도중 취소로 주문 내역 삭제
-                    deletePendingOrder(order);
-                } else {
-                    // 결제 실패 기록 저장
-                    order.setOrderStatus(Order.OrderStatusType.FAILED);
-                }
-            }
-        });
+        if (orderNumber == null || orderNumber.isBlank()) {
+            return;
+        }
+        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                findOrderForCancellation(orderNumber).ifPresent(order -> {
+                    // 본인 주문이 아니면 취소 불가
+                    if (order.getUser() == null || !Objects.equals(order.getUser().getUserId(), userId)) {
+                        throw new AuthorizationFailureException("본인의 주문만 취소 처리할 수 있습니다.");
+                    }
+                    if (order.getOrderStatus() == Order.OrderStatusType.PENDING) {
+                        if (unresolvedApprovals.containsKey(orderNumber)) throw new ResourceConflictException(PAYMENT_REVIEW);
+                        if (paymentRepository.findByOrder_OrderId(order.getOrderId()).isPresent()) {
+                            throw new InvalidStateException("결제 기록이 있는 주문입니다. 주문 내역을 확인해 주세요.");
+                        }
+                        // 이전 프론트의 승인 오류 통지에는 타임아웃도 포함됩니다. 확정 실패는 승인에서 직접 저장합니다.
+                        if (code != null && UNCONFIRMED_FAILURE_CODES.contains(code.toUpperCase(Locale.ROOT))) return;
+                        boolean isUserCancel = "USER_CANCEL".equalsIgnoreCase(code)
+                                || "PAY_PROCESS_CANCELED".equalsIgnoreCase(code)
+                                || "WIDGET_NOT_READY".equalsIgnoreCase(code);
+                        if (isUserCancel) {
+                            // 결제 도중 취소로 주문 내역 삭제
+                            deletePendingOrder(order);
+                        } else {
+                            // 결제 실패 기록 저장
+                            order.setOrderStatus(Order.OrderStatusType.FAILED);
+                        }
+                    }
+                }));
     }
 
     // 호출자는 주문을 잠그고 결제 기록이 없는 것을 확인했습니다. 미결제 주문은 재고를 차감한 적이 없습니다.

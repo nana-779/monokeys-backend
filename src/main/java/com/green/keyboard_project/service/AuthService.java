@@ -13,7 +13,9 @@ import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 
@@ -30,6 +32,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
     private final LoginAttemptService loginAttemptService;
+    private final PlatformTransactionManager transactionManager;
 
     // 없는 이메일일 때도 BCrypt 비교를 해서 응답 시간을 비슷하게 맞추기 위한 가짜 해시
     // (응답 속도 차이로 가입된 이메일을 알아내는 타이밍 공격 방지)
@@ -47,8 +50,7 @@ public class AuthService {
     public record RefreshResult(String accessToken, String refreshToken) {
     }
 
-    // AUTH-003 로그인: 잠금 확인 → 회원 조회 → BCrypt 비교 → 탈퇴 여부 확인 → 토큰 발급
-    @Transactional
+    // AUTH-003 로그인: 잠금 확인 → 회원 조회 → BCrypt 비교(DB 커넥션 미점유) → 탈퇴 여부 확인 → 짧은 쓰기 트랜잭션으로 토큰 발급
     public LoginResult login(String email, String password) {
         // 실패가 너무 많아 잠긴 이메일이면 비밀번호 확인 전에 거절 (429)
         loginAttemptService.checkNotLocked(email);
@@ -78,24 +80,25 @@ public class AuthService {
 
     // 로그인 성공한 회원에게 토큰 발급 (일반 로그인·카카오 로그인 공통)
     // 본인 확인(비밀번호 비교, 카카오 인증)은 호출하는 쪽에서 끝낸 뒤에 불러야 함
-    @Transactional
     public LoginResult issueTokens(User user) {
-        String accessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
-        String refreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            String accessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
+            String refreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
 
-        // 회원당 1개: 기존 토큰 삭제 후 새 토큰 해시 저장
-        refreshTokenRepository.deleteByUser(user);
-        refreshTokenRepository.flush();
+            // 회원당 1개: 기존 토큰 삭제 후 새 토큰 해시 저장
+            refreshTokenRepository.deleteByUser(user);
+            refreshTokenRepository.flush();
 
-        LocalDateTime now = LocalDateTime.now();
-        RefreshToken saved = new RefreshToken();
-        saved.setUser(user);
-        saved.setTokenHash(TokenHasher.sha256(refreshToken));
-        saved.setExpiresAt(now.plusNanos(jwtTokenProvider.getRefreshExpirationMs() * 1_000_000));
-        saved.setCreatedAt(now);
-        refreshTokenRepository.save(saved);
+            LocalDateTime now = LocalDateTime.now();
+            RefreshToken saved = new RefreshToken();
+            saved.setUser(user);
+            saved.setTokenHash(TokenHasher.sha256(refreshToken));
+            saved.setExpiresAt(now.plusNanos(jwtTokenProvider.getRefreshExpirationMs() * 1_000_000));
+            saved.setCreatedAt(now);
+            refreshTokenRepository.save(saved);
 
-        return new LoginResult(user, accessToken, refreshToken);
+            return new LoginResult(user, accessToken, refreshToken);
+        });
     }
 
     // 로그인한 사용자 조회 (/me)
@@ -107,16 +110,15 @@ public class AuthService {
     }
 
     // AUTH-004 로그아웃: 쿠키의 Refresh Token 해시와 같은 행 삭제
-    @Transactional
     public void logout(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) return;
-        refreshTokenRepository.deleteByTokenHash(TokenHasher.sha256(refreshToken));
+        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                refreshTokenRepository.deleteByTokenHash(TokenHasher.sha256(refreshToken)));
     }
 
-    // AUTH-005 재발급: 서명·만료 → DB 해시 일치 → 탈퇴 여부 확인 → 새 Access Token + 새 Refresh Token
+    // AUTH-005 재발급: 서명·만료 검증(DB 커넥션 미점유) → DB 해시 일치·교체만 짧은 트랜잭션 처리
     // Refresh Token rotation: 재발급할 때마다 Refresh Token도 새로 발급하고 DB 해시를 교체해서
     // 이전 Refresh Token은 더 이상 쓸 수 없게 함 (유출된 토큰을 오래 쓰지 못하게)
-    @Transactional
     public RefreshResult refresh(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) throw new UnauthenticatedException(LOGIN_REQUIRED);
 
@@ -130,27 +132,29 @@ public class AuthService {
             throw new UnauthenticatedException(LOGIN_REQUIRED);
         }
 
-        String oldHash = TokenHasher.sha256(refreshToken);
-        RefreshToken saved = refreshTokenRepository.findByTokenHash(oldHash)
-                .orElseThrow(() -> new UnauthenticatedException(LOGIN_REQUIRED));
-        if (saved.getExpiresAt().isBefore(LocalDateTime.now())) {
-            throw new UnauthenticatedException(LOGIN_REQUIRED);
-        }
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            String oldHash = TokenHasher.sha256(refreshToken);
+            RefreshToken saved = refreshTokenRepository.findByTokenHash(oldHash)
+                    .orElseThrow(() -> new UnauthenticatedException(LOGIN_REQUIRED));
+            if (saved.getExpiresAt().isBefore(LocalDateTime.now())) {
+                throw new UnauthenticatedException(LOGIN_REQUIRED);
+            }
 
-        User user = getActiveUser(saved.getUser().getUserId());
-        String newAccessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
-        String newRefreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
+            User user = getActiveUser(saved.getUser().getUserId());
+            String newAccessToken = jwtTokenProvider.createAccessToken(user.getUserId(), user.getRole());
+            String newRefreshToken = jwtTokenProvider.createRefreshToken(user.getUserId());
 
-        // 옛 해시일 때만 새 해시로 교체 (확인과 교체를 DB 명령 하나로)
-        // → 이전 토큰은 DB 해시와 맞지 않아 재사용 불가, 동시에 들어온 재발급은 하나만 성공
-        LocalDateTime newExpiresAt = LocalDateTime.now().plusNanos(jwtTokenProvider.getRefreshExpirationMs() * 1_000_000);
-        int updated = refreshTokenRepository.rotate(oldHash, TokenHasher.sha256(newRefreshToken), newExpiresAt);
-        if (updated == 0) {
-            // 그 사이 다른 요청이 먼저 교체함 → 이 요청이 만든 새 토큰은 못 쓰므로 실패 처리
-            throw new UnauthenticatedException(LOGIN_REQUIRED);
-        }
+            // 옛 해시일 때만 새 해시로 교체 (확인과 교체를 DB 명령 하나로)
+            // → 이전 토큰은 DB 해시와 맞지 않아 재사용 불가, 동시에 들어온 재발급은 하나만 성공
+            LocalDateTime newExpiresAt = LocalDateTime.now().plusNanos(jwtTokenProvider.getRefreshExpirationMs() * 1_000_000);
+            int updated = refreshTokenRepository.rotate(oldHash, TokenHasher.sha256(newRefreshToken), newExpiresAt);
+            if (updated == 0) {
+                // 그 사이 다른 요청이 먼저 교체함 → 이 요청이 만든 새 토큰은 못 쓰므로 실패 처리
+                throw new UnauthenticatedException(LOGIN_REQUIRED);
+            }
 
-        return new RefreshResult(newAccessToken, newRefreshToken);
+            return new RefreshResult(newAccessToken, newRefreshToken);
+        });
     }
 
     // 회원탈퇴 연동: 비밀번호로 가입한 회원인지 확인 (현재는 이메일·비밀번호 가입만 있음)
