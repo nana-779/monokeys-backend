@@ -16,6 +16,12 @@ import com.green.keyboard_project.service.ProductService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import com.green.keyboard_project.service.ProductImageStorageService;
+import static org.mockito.Mockito.*;
+import static org.hamcrest.Matchers.hasItem;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -63,6 +69,50 @@ class AdminProductSyncTests {
 
         String token = jwtTokenProvider.createAccessToken(9999, User.RoleType.ADMIN);
         adminCookie = new Cookie(cookieFactory.accessCookie(token).getName(), token);
+    }
+
+    @MockitoSpyBean ProductImageStorageService storage;
+
+    @ParameterizedTest
+    @CsvSource({
+            "false, false, 0, -1, 400, image",
+            "true, true, 0, -1, 400, 대표 이미지 파일이 비어 있습니다.",
+            "true, false, 10, 1, 400, 상세 이미지 2번째 파일이 비어 있습니다.",
+            "true, false, 10, -1, 400, 최대 10장",
+            "true, false, 0, -1, 201, 성공",
+            "true, false, 9, -1, 201, 성공"
+    })
+    void validatesImagesBeforeStoring(boolean primary, boolean emptyPrimary, int detailCount,
+                                       int emptyDetail, int expectedStatus, String message) throws Exception {
+        String json = """
+                {"categoryId":"housing-alu","name":"이미지 테스트","basePrice":10000,"stockQuantity":1}
+                """;
+        var request = MockMvcRequestBuilders.multipart("/api/admin/products")
+                .file(new MockMultipartFile("product", "", "application/json", json.getBytes(StandardCharsets.UTF_8)));
+        if (primary) {
+            request.file(new MockMultipartFile("image", "primary.png", "image/png", new byte[emptyPrimary ? 0 : 1]));
+        }
+        for (int i = 0; i < detailCount; i++) {
+            request.file(new MockMultipartFile("detailImages", i + ".png", "image/png", new byte[i == emptyDetail ? 0 : 1]));
+        }
+        doReturn("/uploads/products/test.png").when(storage).store(any());
+        var result = mvc.perform(request.cookie(adminCookie)).andExpect(status().is(expectedStatus));
+        if (expectedStatus == 400) {
+            result.andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(message)));
+            verify(storage, never()).store(any());
+        } else {
+            verify(storage, times(1 + detailCount)).store(any());
+        }
+    }
+
+    @Test
+    void documentsRequiredPrimaryAndOptionalDetails() throws Exception {
+        String schema = "$.paths['/api/admin/products'].post.requestBody.content['multipart/form-data'].schema";
+        mvc.perform(MockMvcRequestBuilders.get("/v3/api-docs").cookie(adminCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(schema + ".required").value(hasItem("image")))
+                .andExpect(jsonPath(schema + ".required").value(org.hamcrest.Matchers.not(hasItem("detailImages"))))
+                .andExpect(jsonPath(schema + ".properties.detailImages.maxItems").value(9));
     }
 
     @Test
