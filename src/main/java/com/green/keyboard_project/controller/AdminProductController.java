@@ -4,6 +4,9 @@ import com.green.keyboard_project.dto.ApiResponse;
 import com.green.keyboard_project.dto.CreateProductRequest;
 import com.green.keyboard_project.dto.UpdateProductRequest;
 import com.green.keyboard_project.service.AdminProductService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -45,18 +48,25 @@ public class AdminProductController {
     }
 
     // 상품 등록
+    @Operation(description = "대표 이미지 1장은 필수이며 상세 이미지는 선택한 순서대로 최대 9장까지 등록합니다. 각 파일은 5MB 이하입니다.")
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> createProduct(
             @Valid @RequestPart("product") CreateProductRequest request,
-            @RequestPart(value = "image", required = false) MultipartFile image,
+            @RequestPart("image") MultipartFile image,
+            @ArraySchema(maxItems = 9, schema = @Schema(type = "string", format = "binary"))
             @RequestPart(value = "detailImages", required = false) List<MultipartFile> detailImages
     ) {
         var details = detailImages == null ? List.<MultipartFile>of() : detailImages;
+        if (image.isEmpty()) {
+            throw new InvalidProductImageException("대표 이미지 파일이 비어 있습니다.");
+        }
+        for (int index = 0; index < details.size(); index++) {
+            if (details.get(index).isEmpty()) {
+                throw new InvalidProductImageException("상세 이미지 " + (index + 1) + "번째 파일이 비어 있습니다.");
+            }
+        }
         if (details.size() > 9) {
             throw new InvalidProductImageException("대표 이미지를 포함해 최대 10장까지 등록할 수 있습니다.");
-        }
-        if (image == null || image.isEmpty()) {
-            throw new InvalidProductImageException("상품 등록에는 대표 이미지가 필요합니다.");
         }
         String primaryUrl = null;
         List<String> detailUrls = new ArrayList<>();
