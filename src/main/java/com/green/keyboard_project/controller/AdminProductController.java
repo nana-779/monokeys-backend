@@ -19,7 +19,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
+import com.green.keyboard_project.exceptions.InvalidProductImageException;
 import com.green.keyboard_project.service.ProductImageStorageService;
 import com.green.keyboard_project.dto.ProductResponse;
 
@@ -46,18 +48,36 @@ public class AdminProductController {
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> createProduct(
             @Valid @RequestPart("product") CreateProductRequest request,
-            @RequestPart(value = "image", required = false) MultipartFile image
+            @RequestPart(value = "image", required = false) MultipartFile image,
+            @RequestPart(value = "detailImages", required = false) List<MultipartFile> detailImages
     ) {
-        String imageUrl = image != null && !image.isEmpty() ? imageStorageService.store(image) : null;
+        var details = detailImages == null ? List.<MultipartFile>of() : detailImages;
+        if (details.size() > 9) {
+            throw new InvalidProductImageException("대표 이미지를 포함해 최대 10장까지 등록할 수 있습니다.");
+        }
+        if (image == null || image.isEmpty()) {
+            throw new InvalidProductImageException("상품 등록에는 대표 이미지가 필요합니다.");
+        }
+        String primaryUrl = null;
+        List<String> detailUrls = new ArrayList<>();
+        ProductResponse created;
         try {
-            ProductResponse created = adminProductService.createProduct(request, imageUrl);
-            URI location = URI.create("/api/admin/products/" + created.productId());
-
-            return ResponseEntity.created(location).body(ApiResponse.ok(created));
+            primaryUrl = imageStorageService.store(image);
+            for (var file : details) detailUrls.add(imageStorageService.store(file));
+            created = adminProductService.createProduct(request, primaryUrl, detailUrls);
         } catch (RuntimeException e) {
-            imageStorageService.deleteByUrl(imageUrl);
+            if (primaryUrl != null) detailUrls.add(primaryUrl);
+            for (var url : detailUrls) {
+                try {
+                    imageStorageService.deleteByUrl(url);
+                } catch (RuntimeException cleanupError) {
+                    e.addSuppressed(cleanupError);
+                }
+            }
             throw e;
         }
+        return ResponseEntity.created(URI.create("/api/admin/products/" + created.productId()))
+                .body(ApiResponse.ok(created));
     }
 
     // 관리자 상품 수정
