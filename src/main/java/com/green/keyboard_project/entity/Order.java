@@ -44,6 +44,9 @@ public class Order {
     @Column(name = "total_product_amount", nullable = false)
     private int totalProductAmount;
 
+    @Column(name = "coupon_discount_amount", nullable = false)
+    private int couponDiscountAmount;
+
     @Column(name = "delivery_fee", nullable = false)
     private int deliveryFee;
 
@@ -56,8 +59,20 @@ public class Order {
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
+    @Column(name = "postal_code", nullable = false, length = 10)
+    private String postalCode;
+
+    @Column(name = "road_address", nullable = false, length = 255)
+    private String roadAddress;
+
+    @Column(name = "detail_address", nullable = false, length = 255)
+    private String detailAddress;
+
+    @Column(name = "delivery_memo", length = 255)
+    private String deliveryMemo;
+
     public enum OrderStatusType {
-        PENDING, ORDERED, CANCELLED
+        PENDING, ORDERED, CANCELLED, FAILED, CONFIRMED, REFUNDED
     }
 
 }

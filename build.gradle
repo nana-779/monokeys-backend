@@ -25,11 +25,14 @@ configurations {
 
 dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter'
+	implementation 'org.springframework.boot:spring-boot-starter-cache'
+	implementation 'com.github.ben-manes.caffeine:caffeine'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
 	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	testRuntimeOnly 'com.h2database:h2'
 	runtimeOnly 'com.mysql:mysql-connector-j'
 	compileOnly 'org.projectlombok:lombok'
 	annotationProcessor 'org.projectlombok:lombok' // getter, setter 간편하게
@@ -40,8 +43,28 @@ dependencies {
 	runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.11.5' // 구현할수있는 class를 로드하는것
 
 	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.1' // swagger 사용
+	// Resend 이메일 인증 SDK
+	implementation 'com.resend:resend-java:4.30.0'
+
+	// ECS 배포용
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+	// S3 연동
+	implementation platform('software.amazon.awssdk:bom:2.31.78')
+	implementation 'software.amazon.awssdk:s3'
 }
 
 tasks.named('test') {
 	useJUnitPlatform()
+	systemProperty 'user.timezone', 'Asia/Seoul'
+}
+
+tasks.named('bootJar') {
+	// 배포용 JAR에는 로컬 전용/비밀 설정 파일을 넣지 않음
+	exclude '**/application-secret.properties', '**/application-local.properties'
+}
+
+tasks.named('jar') {
+	// 실행 불가능한 plain.jar는 사용하지 않으므로 생성하지 않음
+	enabled = false
 }

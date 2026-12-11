@@ -11,6 +11,8 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import com.green.keyboard_project.exceptions.InvalidProductImageException;
 
 import java.util.List;
 
@@ -20,9 +22,20 @@ import java.util.List;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUploadTooLarge(MaxUploadSizeExceededException e) {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(ApiResponse.fail("업로드 가능한 최대 이미지 용량(10MB)을 초과했습니다."));
+    }
+
+    @ExceptionHandler(InvalidProductImageException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalidProductImage(InvalidProductImageException e) {
+        return ResponseEntity.badRequest().body(ApiResponse.fail(e.getMessage()));
+    }
+
     // 요청한 데이터가 없을때
-    @ExceptionHandler(ResourceNotFountException.class)
-    public ResponseEntity<ApiResponse<Void>> handleNotFound(ResourceNotFountException e) {
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotFound(ResourceNotFoundException e) {
         log.error(e.getMessage(), e);
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .body(ApiResponse.fail(e.getMessage()));
@@ -37,11 +50,23 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.fail(e.getMessage()));
     }
 
+    // 로그인 실패가 너무 많아 잠시 잠겼을 때 (429)
+    @ExceptionHandler (TooManyLoginAttemptsException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTooManyLoginAttempts(TooManyLoginAttemptsException e) {
+        log.warn(e.getMessage());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(ApiResponse.fail(e.getMessage()));
+    }
+
     // Validator가 입력 검증 과정에서 에러를 발견했을때
     // 뭐때문에 실패했는지 알려주기위해 resultMessage 출력
     @ExceptionHandler (MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidationError(MethodArgumentNotValidException e) {
-        log.error(e.getMessage(), e);
+        // e.getMessage()에는 사용자가 보낸 값(rejected value)이 들어가 비밀번호·이메일이 로그에 남을 수 있음
+        // → 어떤 필드가 어떤 규칙에 걸렸는지만 남기고, 입력값과 스택트레이스는 기록하지 않음
+        log.warn("입력 검증 실패: {}", e.getBindingResult().getFieldErrors().stream()
+                .map(error -> error.getField() + "(" + error.getCode() + ")")
+                .toList());
         String resultMessage = "";
         List<FieldError> errors = e.getBindingResult().getFieldErrors();
         for (FieldError error : errors) {
