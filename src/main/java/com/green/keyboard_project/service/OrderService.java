@@ -66,6 +66,16 @@ public class OrderService {
     private static final Duration DEFAULT_UNRESOLVED_APPROVAL_TTL = Duration.ofHours(24);
     private static final Duration UNRESOLVED_RECHECK_INTERVAL = Duration.ofMinutes(10);
     static final int MAX_UNRESOLVED_APPROVALS = 10_000;
+
+    // 주문 입력 제약 상수
+    private static final int MAX_ORDERER_NAME_LENGTH = 50;
+    private static final int REQUIRED_PHONE_LENGTH = 11;
+    private static final String REQUIRED_PHONE_PREFIX = "010";
+    private static final int MAX_POSTAL_CODE_LENGTH = 10;
+    private static final int MAX_ADDRESS_LENGTH = 255;
+    private static final int MAX_DELIVERY_MEMO_LENGTH = 255;
+    private static final int DEFAULT_DELIVERY_FEE = 0;
+
     private final Map<String, PendingApproval> unresolvedApprovals = new ConcurrentHashMap<>();
     private volatile Clock clock = Clock.systemUTC();
     private volatile Duration unresolvedApprovalTtl = DEFAULT_UNRESOLVED_APPROVAL_TTL;
@@ -95,38 +105,21 @@ public class OrderService {
      */
     @Transactional
     public OrderResponse createOrder(Integer userId, OrderCreateRequest request) {
-        // 주문은 반드시 로그인된 사용자만 가능하도록 수정
         if (userId == null) {
             throw new UnauthenticatedException("주문을 진행하려면 로그인이 필요합니다.");
         }
 
-        User user = userRepository.findById(userId).orElseThrow(() -> new ResourceNotFoundException("등록된 회원 정보를 찾을 수 없습니다. (ID: " + userId + ")"));
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("등록된 회원 정보를 찾을 수 없습니다. (ID: " + userId + ")"));
 
         if (user.isDeleted()) {
             throw new InvalidStateException("탈퇴한 회원은 주문할 수 없습니다.");
         }
-
-        // 주문 상품 목록 필수값 검증
-        if (request.getItems() == null || request.getItems().isEmpty()) {
+        if (request == null || request.getItems() == null || request.getItems().isEmpty()) {
             throw new InvalidStateException("주문 상품 목록이 비어 있습니다.");
         }
 
-        // 주문자 이름 및 연락처(DB 11자리 제한) 정제
-        String ordererName = request.getOrdererName() != null && !request.getOrdererName().isBlank()
-                ? request.getOrdererName()
-                : user.getName();
-
-        String rawPhone = request.getOrdererPhone() != null && !request.getOrdererPhone().isBlank()
-                ? request.getOrdererPhone()
-                : user.getPhoneNumber();
-        String cleanPhone = rawPhone != null ? rawPhone.replaceAll("[^0-9]", "") : "";
-        if (cleanPhone.length() > 11) {
-            cleanPhone = cleanPhone.substring(0, 11); // orders 테이블 orderer_phone 컬럼 길이 11자리 준수
-        } else if (cleanPhone.isEmpty()) {
-            cleanPhone = "01000000000";
-        }
-
-        String ordererEmail = user.getEmail();
+        ValidatedOrderDelivery deliveryInfo = ValidatedOrderDelivery.from(request);
 
         // [4] 고유 주문번호 생성 (형식: ORD-yyMMddHHmmss-UUID6자리, DB 컬럼 32자 준수)
         String timePart = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyMMddHHmmss"));
@@ -139,7 +132,6 @@ public class OrderService {
                 .filter(Objects::nonNull)
                 .toList();
 
-        // cartItemId가 없는 요청은 즉시 거부
         if (cartItemIds.isEmpty()) {
             throw new InvalidStateException("주문할 장바구니 상품 정보가 올바르지 않습니다.");
         }
@@ -170,25 +162,23 @@ public class OrderService {
             itemsToSave.add(orderItem);
         }
 
-        int deliveryFee = 0; // 배송비 정책 (기본 0원)
-        int finalPayAmount = totalProductAmount + deliveryFee;
+        int finalPayAmount = totalProductAmount + DEFAULT_DELIVERY_FEE;
 
         // [6] 주문(Order) 엔티티 저장
         Order order = new Order();
         order.setOrderNumber(orderNumber);
         order.setUser(user);
-        order.setOrdererName(ordererName);
-        order.setOrdererPhone(cleanPhone);
-        order.setOrdererEmail(ordererEmail);
+        order.setOrdererName(deliveryInfo.ordererName());
+        order.setOrdererPhone(deliveryInfo.ordererPhone());
+        order.setOrdererEmail(user.getEmail());
         // 회원 기본 주소가 나중에 바뀌어도 주문 당시 배송지를 확인할 수 있도록 주문에 보존합니다.
-        order.setPostalCode(request.getPostalCode().strip());
-        order.setRoadAddress(request.getRoadAddress().strip());
-        order.setDetailAddress(request.getDetailAddress().strip());
-        String deliveryMemo = request.getDeliveryMemo();
-        order.setDeliveryMemo(deliveryMemo == null || deliveryMemo.isBlank() ? null : deliveryMemo.strip());
+        order.setPostalCode(deliveryInfo.postalCode());
+        order.setRoadAddress(deliveryInfo.roadAddress());
+        order.setDetailAddress(deliveryInfo.detailAddress());
+        order.setDeliveryMemo(deliveryInfo.deliveryMemo());
         order.setOrderStatus(Order.OrderStatusType.PENDING);
         order.setTotalProductAmount(totalProductAmount);
-        order.setDeliveryFee(deliveryFee);
+        order.setDeliveryFee(DEFAULT_DELIVERY_FEE);
         order.setFinalPayAmount(finalPayAmount);
         order.setOrderedAt(null);
         order.setCreatedAt(LocalDateTime.now());
@@ -210,16 +200,16 @@ public class OrderService {
     public List<OrderResponse> getAllOrders() {
         List<Order> orders = orderRepository.findAllByOrderByCreatedAtDesc();
         if (orders.isEmpty()) {
-            return  Collections.emptyList();
+            return Collections.emptyList();
         }
 
         // 주문 ID 목록 추출
         List<Integer> orderIds = orders.stream().map(Order::getOrderId).toList();
 
         Map<Integer, List<OrderItem>> itemsByOrderId =
-            orderItemRepository.findMyOrderItems(orderIds).stream()
-                    .collect(Collectors.groupingBy(item ->
-                            item.getOrder().getOrderId()));
+                orderItemRepository.findMyOrderItems(orderIds).stream()
+                        .collect(Collectors.groupingBy(item ->
+                                item.getOrder().getOrderId()));
 
         // 메모리에서 DTO 조립
         List<OrderResponse> responses = new ArrayList<>();
@@ -901,12 +891,77 @@ public class OrderService {
         return unresolvedApprovals.get(orderNumber);
     }
 
+    private record ValidatedOrderDelivery(
+            String ordererName,
+            String ordererPhone,
+            String postalCode,
+            String roadAddress,
+            String detailAddress,
+            String deliveryMemo
+    ) {
+        static ValidatedOrderDelivery from(OrderCreateRequest request) {
+            String name = sanitizeName(request.getOrdererName());
+            String phone = sanitizePhone(request.getOrdererPhone());
+            String email = stripToEmpty(request.getOrdererEmail());
+            String postalCode = stripToEmpty(request.getPostalCode());
+            String roadAddress = stripToEmpty(request.getRoadAddress());
+            String detailAddress = stripToEmpty(request.getDetailAddress());
+            String memo = stripToNull(request.getDeliveryMemo());
+
+            require(!name.isEmpty(), "수령인 이름을 입력해 주세요.");
+            require(name.length() <= MAX_ORDERER_NAME_LENGTH, "수령인 이름은 " + MAX_ORDERER_NAME_LENGTH + "자 이하로 입력해 주세요.");
+            require(!phone.isEmpty(), "수령인 전화번호를 입력해 주세요.");
+            require(isValidPhone(phone), "수령인 전화번호는 " + REQUIRED_PHONE_PREFIX + "으로 시작하는 11자리 숫자로 입력해 주세요.");
+            require(!email.isEmpty(), "주문자 이메일을 입력해 주세요.");
+            require(!postalCode.isEmpty() && !roadAddress.isEmpty(), "배송지 주소를 입력해 주세요.");
+            require(!detailAddress.isEmpty(), "상세 주소를 입력해 주세요.");
+            require(postalCode.length() <= MAX_POSTAL_CODE_LENGTH
+                            && roadAddress.length() <= MAX_ADDRESS_LENGTH
+                            && detailAddress.length() <= MAX_ADDRESS_LENGTH,
+                    "배송지 주소 입력 길이가 허용 범위를 초과했습니다.");
+            require(memo == null || memo.length() <= MAX_DELIVERY_MEMO_LENGTH,
+                    "배송 요청사항은 " + MAX_DELIVERY_MEMO_LENGTH + "자 이하로 입력해 주세요.");
+
+            return new ValidatedOrderDelivery(name, phone, postalCode, roadAddress, detailAddress, memo);
+        }
+
+        private static String sanitizeName(String raw) {
+            return raw == null ? "" : raw.replaceAll("\\s+", "");
+        }
+
+        private static String sanitizePhone(String raw) {
+            return raw == null ? "" : raw.replaceAll("[^0-9]", "");
+        }
+
+        private static boolean isValidPhone(String digits) {
+            return digits.startsWith(REQUIRED_PHONE_PREFIX)
+                    && digits.length() == REQUIRED_PHONE_LENGTH;
+        }
+
+        private static String stripToEmpty(String raw) {
+            return raw == null ? "" : raw.strip();
+        }
+
+        private static String stripToNull(String raw) {
+            if (raw == null) return null;
+            String stripped = raw.strip();
+            return stripped.isEmpty() ? null : stripped;
+        }
+
+        private static void require(boolean condition, String message) {
+            if (!condition) {
+                throw new InvalidStateException(message);
+            }
+        }
+    }
+
     private record PendingApproval(String paymentKey, boolean mismatch, Instant recordedAt, Instant nextReviewAt) {
         PendingApproval deferReview(Instant nextReviewAt) {
             return new PendingApproval(paymentKey, mismatch, recordedAt, nextReviewAt);
         }
 
-        @Override public String toString() { return "PendingApproval[redacted]"; }
+        @Override
+        public String toString() { return "PendingApproval[redacted]"; }
     }
 
     private static final class CommittedPaymentStateException extends InvalidStateException {
