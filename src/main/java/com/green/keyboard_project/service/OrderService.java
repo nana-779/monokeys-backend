@@ -49,6 +49,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.springframework.scheduling.annotation.Scheduled;
@@ -71,6 +72,8 @@ public class OrderService {
     private static final int MAX_ORDERER_NAME_LENGTH = 50;
     private static final int REQUIRED_PHONE_LENGTH = 11;
     private static final String REQUIRED_PHONE_PREFIX = "010";
+    private static final Pattern EMAIL_PATTERN =
+            Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
     private static final int MAX_POSTAL_CODE_LENGTH = 10;
     private static final int MAX_ADDRESS_LENGTH = 255;
     private static final int MAX_DELIVERY_MEMO_LENGTH = 255;
@@ -913,6 +916,7 @@ public class OrderService {
             require(!phone.isEmpty(), "수령인 전화번호를 입력해 주세요.");
             require(isValidPhone(phone), "수령인 전화번호는 " + REQUIRED_PHONE_PREFIX + "으로 시작하는 11자리 숫자로 입력해 주세요.");
             require(!email.isEmpty(), "주문자 이메일을 입력해 주세요.");
+            require(EMAIL_PATTERN.matcher(email).matches(), "올바른 이메일 형식으로 입력해 주세요.");
             require(!postalCode.isEmpty() && !roadAddress.isEmpty(), "배송지 주소를 입력해 주세요.");
             require(!detailAddress.isEmpty(), "상세 주소를 입력해 주세요.");
             require(postalCode.length() <= MAX_POSTAL_CODE_LENGTH
