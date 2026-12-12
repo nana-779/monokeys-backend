@@ -900,7 +900,7 @@ public class OrderService {
             String deliveryMemo
     ) {
         static ValidatedOrderDelivery from(OrderCreateRequest request) {
-            String name = sanitizeName(request.getOrdererName());
+            String name = stripToEmpty(request.getOrdererName());
             String phone = sanitizePhone(request.getOrdererPhone());
             String email = stripToEmpty(request.getOrdererEmail());
             String postalCode = stripToEmpty(request.getPostalCode());
@@ -923,10 +923,6 @@ public class OrderService {
                     "배송 요청사항은 " + MAX_DELIVERY_MEMO_LENGTH + "자 이하로 입력해 주세요.");
 
             return new ValidatedOrderDelivery(name, phone, postalCode, roadAddress, detailAddress, memo);
-        }
-
-        private static String sanitizeName(String raw) {
-            return raw == null ? "" : raw.replaceAll("\\s+", "");
         }
 
         private static String sanitizePhone(String raw) {
