@@ -1,10 +1,7 @@
 package com.green.keyboard_project.dto.order;
 
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
-import jakarta.validation.constraints.Size;
+import jakarta.validation.constraints.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -23,10 +20,15 @@ import java.util.List;
 @AllArgsConstructor
 @Builder
 public class OrderCreateRequest {
-    // 주문자 이름 (미입력 시 회원 정보의 이름을 사용)
+    // 수령인 이름
+    @NotBlank(message = "수령인 이름은 필수 입력값입니다.")
+    @Size(max = 50, message = "수령인 이름은 50자 이하여야 합니다.")
     private String ordererName;
 
-    // 주문자 연락처 (미입력 시 회원 정보의 연락처를 사용, 최대 11자리)
+    // 수령인 연락처
+    @NotBlank(message = "수령인 번호는 필수 입력값입니다.")
+    @Size(max = 13, message = "전화번호 형식이 올바르지 않습니다.")
+    @Pattern(regexp = "^010-?\\d{4}-?\\d{4}$", message = "수령인 전화번호는 010으로 시작하는 11자리 숫자여야 합니다.")
     private String ordererPhone;
 
     // 주문자 계정 이메일 (회원 식별용 필수값)
