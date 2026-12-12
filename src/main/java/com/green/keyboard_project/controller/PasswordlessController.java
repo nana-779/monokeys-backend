@@ -2,29 +2,42 @@ package com.green.keyboard_project.controller;
 
 import com.green.keyboard_project.config.passwordless.PasswordlessRegistration;
 import com.green.keyboard_project.dto.ApiResponse;
+import com.green.keyboard_project.dto.auth.UserResponse;
+import com.green.keyboard_project.dto.passwordless.PasswordlessLoginResultResponse;
 import com.green.keyboard_project.dto.passwordless.PasswordlessLoginRequest;
 import com.green.keyboard_project.dto.passwordless.PasswordlessLoginResponse;
 import com.green.keyboard_project.dto.passwordless.PasswordlessRegisterResponse;
 import com.green.keyboard_project.dto.passwordless.PasswordlessStatusResponse;
+import com.green.keyboard_project.dto.passwordless.PasswordlessTokenRequest;
+import com.green.keyboard_project.entity.Address;
 import com.green.keyboard_project.exceptions.UnauthenticatedException;
+import com.green.keyboard_project.repository.AddressRepository;
+import com.green.keyboard_project.security.AuthCookieFactory;
+import com.green.keyboard_project.service.AuthService;
 import com.green.keyboard_project.service.passwordless.PasswordlessService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 // AUTH-009 패스워드리스
 // 등록 여부·등록·해제는 로그인한 회원만 (/api/users/me/** 는 SecurityConfig에서 이미 인증 필요)
-// 로그인 요청은 로그인 전에 쓰므로 SecurityConfig에서 누구나 접근하게 열어 둠 (CSRF 검사는 그대로)
+// 로그인 요청·결과 확인·취소는 로그인 전에 쓰므로 SecurityConfig에서 누구나 접근하게 열어 둠 (CSRF 검사는 그대로)
 @RestController
 public class PasswordlessController {
 
     private final PasswordlessService passwordless;
+    private final AuthCookieFactory cookieFactory;
+    private final AddressRepository addressRepository;
 
-    public PasswordlessController(PasswordlessService passwordless) {
+    public PasswordlessController(PasswordlessService passwordless, AuthCookieFactory cookieFactory,
+                                  AddressRepository addressRepository) {
         this.passwordless = passwordless;
+        this.cookieFactory = cookieFactory;
+        this.addressRepository = addressRepository;
     }
 
     // 등록 여부 조회 (등록 화면 표시, QR 등록 완료 확인 폴링)
@@ -59,6 +72,33 @@ public class PasswordlessController {
         PasswordlessLoginResponse response = passwordless.requestLogin(body.email(), request.getRemoteAddr());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(response));
+    }
+
+    // 승인 결과 확인: 승인되면 일반 로그인과 같은 쿠키 2개와 사용자 정보를 응답
+    // 대기 토큰은 주소(쿼리)에 남지 않게 본문으로 받음
+    @PostMapping("/api/auth/passwordless/login/result")
+    public ResponseEntity<ApiResponse<PasswordlessLoginResultResponse>> loginResult(
+            @Valid @RequestBody PasswordlessTokenRequest body) {
+        PasswordlessService.LoginCheck check = passwordless.checkLogin(body.pendingToken());
+        if (check.status() != PasswordlessService.LoginStatus.APPROVED) {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(ApiResponse.ok(new PasswordlessLoginResultResponse(check.status().name(), null)));
+        }
+
+        AuthService.LoginResult login = check.login();
+        Address defaultAddress = addressRepository.findByUser_UserIdAndIsDefaultTrue(login.user().getUserId()).orElse(null);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.SET_COOKIE, cookieFactory.accessCookie(login.accessToken()).toString())
+                .header(HttpHeaders.SET_COOKIE, cookieFactory.refreshCookie(login.refreshToken()).toString())
+                .body(ApiResponse.ok(new PasswordlessLoginResultResponse(
+                        check.status().name(), UserResponse.from(login.user(), defaultAddress))));
+    }
+
+    // 승인 대기 취소
+    @PostMapping("/api/auth/passwordless/login/cancel")
+    public ApiResponse<Void> cancelLogin(@Valid @RequestBody PasswordlessTokenRequest body) {
+        passwordless.cancelLogin(body.pendingToken());
+        return ApiResponse.ok();
     }
 
     // 로그인한 회원 번호 확인

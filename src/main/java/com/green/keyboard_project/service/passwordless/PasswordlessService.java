@@ -1,6 +1,8 @@
 package com.green.keyboard_project.service.passwordless;
 
+import com.green.keyboard_project.config.passwordless.PasswordlessAuthResult;
 import com.green.keyboard_project.config.passwordless.PasswordlessClient;
+import com.green.keyboard_project.config.passwordless.PasswordlessException;
 import com.green.keyboard_project.config.passwordless.PasswordlessLoginTicket;
 import com.green.keyboard_project.config.passwordless.PasswordlessRegistration;
 import com.green.keyboard_project.dto.passwordless.PasswordlessLoginResponse;
@@ -12,10 +14,13 @@ import com.green.keyboard_project.repository.SocialAccountRepository;
 import com.green.keyboard_project.repository.UserRepository;
 import com.green.keyboard_project.service.AuthService;
 import com.green.keyboard_project.service.LoginAttemptService;
+import com.green.keyboard_project.service.passwordless.PasswordlessLoginStore.PendingLogin;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 // AUTH-009 패스워드리스 (서빙 API 호출 방식)
 // 등록 여부는 DB에 따로 두지 않고 매번 서빙 API(status)로 확인함 (기록이 인증 서버 한 곳에만 있어 어긋날 일이 없음)
+@Slf4j
 @Service
 public class PasswordlessService {
 
@@ -27,14 +32,32 @@ public class PasswordlessService {
     private final PasswordlessClient client;
     private final PasswordlessLoginStore loginStore;
     private final LoginAttemptService loginAttempts;
+    private final AuthService authService;
 
     public PasswordlessService(UserRepository users, SocialAccountRepository socialAccounts, PasswordlessClient client,
-                               PasswordlessLoginStore loginStore, LoginAttemptService loginAttempts) {
+                               PasswordlessLoginStore loginStore, LoginAttemptService loginAttempts,
+                               AuthService authService) {
         this.users = users;
         this.socialAccounts = socialAccounts;
         this.client = client;
         this.loginStore = loginStore;
         this.loginAttempts = loginAttempts;
+        this.authService = authService;
+    }
+
+    // 승인 결과 확인 상태 (화면에 그대로 보냄)
+    public enum LoginStatus {
+        PENDING,    // 아직 앱에서 승인하지 않음 → 화면은 계속 확인
+        APPROVED,   // 승인 → 로그인 쿠키 발급
+        REJECTED,   // 앱에서 거절
+        EXPIRED     // 시간 초과, 취소됨, 이미 처리됨, 없는 토큰 (이유를 나누지 않음)
+    }
+
+    // 결과 확인 결과: 승인됐을 때만 login(발급한 토큰과 회원)이 채워짐
+    public record LoginCheck(LoginStatus status, AuthService.LoginResult login) {
+        static LoginCheck of(LoginStatus status) {
+            return new LoginCheck(status, null);
+        }
     }
 
     // 등록 여부 조회 (로그인한 회원)
@@ -87,6 +110,60 @@ public class PasswordlessService {
             // 요청이 실패하면 알림이 가지 않았으므로 30초를 기다리지 않고 바로 다시 시도할 수 있게 함
             loginStore.releaseRequest(user.getEmail());
             throw e;
+        }
+    }
+
+    // 승인 결과 확인 (화면이 2초마다 호출)
+    // 대기 토큰으로 서버에 보관한 세션을 찾아 서빙 API에 결과를 물어봄
+    // 서빙 API 호출이 실패하면 대기는 그대로 두고 503/502 → 화면은 다음 확인 때 다시 시도
+    public LoginCheck checkLogin(String pendingToken) {
+        PendingLogin pending = loginStore.find(pendingToken).orElse(null);
+        if (pending == null) {
+            return LoginCheck.of(LoginStatus.EXPIRED);
+        }
+
+        PasswordlessAuthResult result = client.checkResult(pending.email(), pending.sessionId());
+        switch (result) {
+            case PENDING:
+                return LoginCheck.of(LoginStatus.PENDING);
+            case CANCELLED:
+                loginStore.remove(pendingToken);
+                return LoginCheck.of(LoginStatus.REJECTED);
+            case EXPIRED:
+                loginStore.remove(pendingToken);
+                return LoginCheck.of(LoginStatus.EXPIRED);
+            default:
+                return approve(pendingToken, pending);
+        }
+    }
+
+    // 승인(Y): 대기를 꺼내면서 지우고, 일반 로그인과 같은 방식으로 토큰 발급
+    private LoginCheck approve(String pendingToken, PendingLogin pending) {
+        // 동시에 들어온 다른 확인 요청이 먼저 꺼내 갔으면 여기서는 발급하지 않음 (로그인 토큰은 한 번만)
+        if (loginStore.consume(pendingToken).isEmpty()) {
+            return LoginCheck.of(LoginStatus.EXPIRED);
+        }
+        // 기다리는 사이 탈퇴했거나 대상이 아니게 된 회원은 다시 확인해서 막음
+        User user = users.findByEmail(pending.email())
+                .filter(found -> !found.isDeleted() && !excluded(found))
+                .orElseThrow(() -> new UnauthenticatedException(UNAVAILABLE_MESSAGE));
+        loginAttempts.reset(user.getEmail()); // 로그인에 성공하면 실패 기록 초기화 (일반 로그인과 같음)
+        return new LoginCheck(LoginStatus.APPROVED, authService.issueTokens(user));
+    }
+
+    // 승인 대기 취소 (화면의 취소 버튼)
+    // 이미 끝났거나 없는 토큰이어도 성공으로 응답 (화면은 결과와 상관없이 대기를 닫으면 됨)
+    // 서빙 API 취소가 실패해도 우리 쪽 대기는 이미 지웠으므로 로그만 남김 (나중에 앱에서 승인해도 로그인되지 않음)
+    public void cancelLogin(String pendingToken) {
+        PendingLogin pending = loginStore.find(pendingToken).orElse(null);
+        if (pending == null) {
+            return;
+        }
+        loginStore.remove(pendingToken);
+        try {
+            client.cancel(pending.email(), pending.sessionId());
+        } catch (PasswordlessException e) {
+            log.warn("[Passwordless] {} ({})", e.getMessage(), e.getKind());
         }
     }
 
