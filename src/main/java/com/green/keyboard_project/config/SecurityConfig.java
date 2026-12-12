@@ -72,6 +72,8 @@ public class SecurityConfig {
                         // AUTH-007 카카오 로그인 시작·콜백: 로그인 전에 쓰는 경로라 누구나 접근
                         // (GET 요청이라 CSRF 토큰 검사 대상이 아니고, 대신 state 값으로 위조를 막음)
                         .requestMatchers(HttpMethod.GET, "/api/auth/kakao", "/api/auth/kakao/callback").permitAll()
+                        // AUTH-009 패스워드리스 로그인 요청: 로그인 전에 쓰는 경로라 누구나 접근 (POST라 CSRF 토큰 검사는 그대로 적용)
+                        .requestMatchers(HttpMethod.POST, "/api/auth/passwordless/login").permitAll()
                         // 회원가입은 로그인하지 않은 사용자만 요청할 수 있습니다. (로그인 상태면 403)
                         .requestMatchers("/api/users/signup").anonymous()
                         .requestMatchers("/api/auth/check-email").permitAll()

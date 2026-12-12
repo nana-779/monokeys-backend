@@ -1,6 +1,7 @@
 package com.green.keyboard_project.service.passwordless;
 
 import com.green.keyboard_project.config.passwordless.PasswordlessException;
+import com.green.keyboard_project.exceptions.TooManyRequestsException;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -106,6 +107,30 @@ class PasswordlessLoginStoreTests {
 
         clock.advanceSeconds(30);
         assertThat(store.find(store.save("d@example.com", "s-d", 30))).isPresent();
+    }
+
+    @Test
+    void sameEmailCanRequestOnlyOncePerInterval() {
+        store.reserveRequest(EMAIL);
+
+        clock.advanceSeconds(10);
+        assertThatThrownBy(() -> store.reserveRequest("OWNER@example.com"))
+                .isInstanceOf(TooManyRequestsException.class)
+                .extracting(e -> ((TooManyRequestsException) e).getRetryAfterSeconds())
+                .isEqualTo(20L);
+        // 다른 이메일은 영향 없음
+        store.reserveRequest("other@example.com");
+
+        clock.advanceSeconds(20);
+        assertThatCode(() -> store.reserveRequest(EMAIL)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void releaseAllowsImmediateRetry() {
+        store.reserveRequest(EMAIL);
+        store.releaseRequest(EMAIL);
+
+        assertThatCode(() -> store.reserveRequest(EMAIL)).doesNotThrowAnyException();
     }
 
     private static final class MutableClock extends Clock {
