@@ -167,6 +167,21 @@ public class PasswordlessService {
         }
     }
 
+    // 회원탈퇴 연동: 탈퇴가 DB에 확정된 뒤(커밋 후) 호출
+    // 서빙 API에 등록돼 있으면 해제함 (남겨 두면 같은 이메일로 다시 가입했을 때 예전 기기 등록이 이어짐)
+    // 실패해도 우리 쪽 탈퇴는 이미 끝났으므로 되돌리지 않고, 나중에 직접 해제할 수 있게 이메일을 로그에 남김
+    // (카카오 탈퇴의 연결 끊기 실패 처리와 같은 방식, 자동 재시도는 이후 보완)
+    public void unlinkAfterWithdrawal(String email) {
+        try {
+            if (client.isRegistered(email)) {
+                client.withdraw(email);
+            }
+        } catch (RuntimeException e) {
+            // 커밋 후 단계에서 예외가 밖으로 나가면 탈퇴는 성공했는데 화면에는 오류로 보이므로 여기서 모두 잡음
+            log.warn("[Passwordless] 탈퇴 회원 등록 해제 실패 (탈퇴는 완료, 이메일={}): {}", email, e.getMessage());
+        }
+    }
+
     // 패스워드리스를 쓸 수 있는 회원인지 확인하고 이메일을 돌려줌
     // - 탈퇴 회원: 로그인 정보 오류 (401)
     // - 카카오 회원: 우리 사이트 비밀번호가 없어 본인 확인을 할 수 없으므로 사용 불가 (403, 통일 문구)
