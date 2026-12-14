@@ -51,13 +51,17 @@ class PasswordlessClientTests {
     void registerReturnsQrAndTerms() {
         mockServer.expect(requestTo(BASE + "/api/passwordless/register?userId=monokeys_member%40test.com"))
                 .andExpect(method(HttpMethod.POST))
-                .andRespond(withSuccess(ok("{\"qr\":\"data:image/png;base64,AAA\",\"terms\":180}"),
+                .andRespond(withSuccess(ok("{\"qr\":\"data:image/png;base64,AAA\",\"terms\":180,"
+                                + "\"serverUrl\":\"auth.example.com\",\"registerKey\":\"reg-key-1\"}"),
                         MediaType.APPLICATION_JSON));
 
         PasswordlessRegistration registration = client.register(EMAIL);
 
         assertThat(registration.qr()).isEqualTo("data:image/png;base64,AAA");
         assertThat(registration.terms()).isEqualTo(180);
+        assertThat(registration.serverUrl()).isEqualTo("auth.example.com");
+        assertThat(registration.registerKey()).isEqualTo("reg-key-1");
+        assertThat(registration.toString()).doesNotContain("reg-key-1");
         mockServer.verify();
     }
 

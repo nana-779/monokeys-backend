@@ -54,7 +54,8 @@ public class PasswordlessController {
     public ResponseEntity<ApiResponse<PasswordlessRegisterResponse>> register(@AuthenticationPrincipal Integer userId) {
         PasswordlessRegistration registration = passwordless.register(userId(userId));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(ApiResponse.ok(new PasswordlessRegisterResponse(registration.qr(), registration.terms())));
+                .body(ApiResponse.ok(new PasswordlessRegisterResponse(
+                        registration.qr(), registration.terms(), registration.serverUrl(), registration.registerKey())));
     }
 
     // 등록 해제

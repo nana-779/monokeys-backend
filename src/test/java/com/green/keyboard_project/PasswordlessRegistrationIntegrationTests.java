@@ -106,13 +106,16 @@ class PasswordlessRegistrationIntegrationTests {
     void registerReturnsQrWhenNotRegistered() throws Exception {
         User member = createMember(EMAIL);
         given(client.isRegistered(EMAIL)).willReturn(false);
-        given(client.register(EMAIL)).willReturn(new PasswordlessRegistration("data:image/png;base64,AAA", 180));
+        given(client.register(EMAIL)).willReturn(new PasswordlessRegistration(
+                "data:image/png;base64,AAA", 180, "auth.example.com", "reg-key-1"));
 
         mvc.perform(post(URL).cookie(loginCookie(member)))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", containsString("no-store")))
                 .andExpect(jsonPath("$.data.qr").value("data:image/png;base64,AAA"))
-                .andExpect(jsonPath("$.data.expiresIn").value(180));
+                .andExpect(jsonPath("$.data.expiresIn").value(180))
+                .andExpect(jsonPath("$.data.serverUrl").value("auth.example.com"))
+                .andExpect(jsonPath("$.data.registerKey").value("reg-key-1"));
     }
 
     @Test

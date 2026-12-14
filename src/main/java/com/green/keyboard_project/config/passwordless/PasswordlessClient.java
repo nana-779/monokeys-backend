@@ -68,7 +68,8 @@ public class PasswordlessClient {
                 params("userId", userId(email)), "등록 요청 실패"), "등록 요청 실패");
         String qr = data.path("qr").asText("");
         if (qr.isBlank()) throw new PasswordlessException(PasswordlessException.Kind.FAILED, "등록 응답에 QR 없음");
-        return new PasswordlessRegistration(qr, data.path("terms").asInt(0));
+        return new PasswordlessRegistration(qr, data.path("terms").asInt(0),
+                data.path("serverUrl").asText(""), data.path("registerKey").asText(""));
     }
 
     // 3. 로그인 요청 → 사용자 앱으로 승인 요청 (POST /login-trigger)
