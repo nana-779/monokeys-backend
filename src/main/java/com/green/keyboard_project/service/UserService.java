@@ -14,6 +14,7 @@ import com.green.keyboard_project.repository.cart.CartItemRepository;
 import com.green.keyboard_project.security.WithdrawalAuth;
 import com.green.keyboard_project.service.email.EmailVerificationException;
 import com.green.keyboard_project.service.email.EmailVerificationService;
+import com.green.keyboard_project.service.passwordless.PasswordlessService;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -25,6 +26,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class UserService {
@@ -35,6 +38,7 @@ public class UserService {
     private final CartItemRepository cartItemRepository;
     private final EmailVerificationService emailVerification;
     private final LoginAttemptService loginAttempts;
+    private final ObjectProvider<PasswordlessService> passwordless;
 
     // 비밀번호 확인이 잠겼을 때 429 응답에 담을 문구
     public static final String PASSWORD_CONFIRM_LOCKED_MESSAGE =
@@ -44,7 +48,7 @@ public class UserService {
     public UserService(UserRepository users, AddressRepository addresses,
                        ObjectProvider<WithdrawalAuth> authentication, PasswordEncoder passwords,
                        CartItemRepository cartItemRepository, EmailVerificationService emailVerification,
-                       LoginAttemptService loginAttempts) {
+                       LoginAttemptService loginAttempts, ObjectProvider<PasswordlessService> passwordless) {
         this.users = users;
         this.addresses = addresses;
         this.authentication = authentication;
@@ -52,12 +56,13 @@ public class UserService {
         this.cartItemRepository = cartItemRepository;
         this.emailVerification = emailVerification;
         this.loginAttempts = loginAttempts;
+        this.passwordless = passwordless;
     }
 
     // 기존 테스트 코드 호환용 보조 생성자
     public UserService(UserRepository users, AddressRepository addresses,
                        ObjectProvider<WithdrawalAuth> authentication, PasswordEncoder passwords) {
-        this(users, addresses, authentication, passwords, null, null, new LoginAttemptService());
+        this(users, addresses, authentication, passwords, null, null, new LoginAttemptService(), null);
     }
 
     private static LocalDateTime now() { return LocalDateTime.now(ZoneId.of("Asia/Seoul")); }
@@ -145,7 +150,27 @@ public class UserService {
         if (!check.matched()) {
             throw new AuthorizationFailureException(mismatchMessage("비밀번호가 일치하지 않습니다.", check.failedCount()));
         }
+        String email = user.getEmail(); // 탈퇴 처리에서 이메일이 바뀌기 전에 꺼내 둠
         completeWithdrawal(user, auth, accessToken);
+        // 패스워드리스 등록 해제 (카카오 회원은 패스워드리스를 등록할 수 없으므로 비밀번호 회원 탈퇴에서만)
+        unlinkPasswordlessAfterCommit(email);
+    }
+
+    // 탈퇴가 DB에 확정된 뒤(커밋 후)에만 서빙 API 해제를 요청
+    // 탈퇴가 롤백되면 요청하지 않음 (해제했는데 탈퇴는 안 된 상태가 되지 않게)
+    private void unlinkPasswordlessAfterCommit(String email) {
+        PasswordlessService service = passwordless == null ? null : passwordless.getIfAvailable();
+        if (service == null) return;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    service.unlinkAfterWithdrawal(email);
+                }
+            });
+        } else {
+            service.unlinkAfterWithdrawal(email);
+        }
     }
 
     // 비밀번호가 없는 회원(카카오 등 소셜 회원) 탈퇴: 비밀번호 대신 안내 동의를 받고 탈퇴합니다. (AUTH-007)
