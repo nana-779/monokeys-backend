@@ -31,6 +31,11 @@ public class AdminProductService {
     // 관리자 상품 등록
     @Transactional
     public ProductResponse createProduct(CreateProductRequest request, String imageUrl) {
+        return createProduct(request, imageUrl, List.of());
+    }
+
+    @Transactional
+    public ProductResponse createProduct(CreateProductRequest request, String imageUrl, List<String> detailUrls) {
         Category category = findSubcategory(request.getCategoryId());
         LocalDateTime now = LocalDateTime.now();
 
@@ -60,6 +65,13 @@ public class AdminProductService {
 
         productSpecRepository.save(productSpec);
         syncPrimaryProductImage(savedProduct, imageUrl);
+        for (int index = 0; index < detailUrls.size(); index++) {
+            ProductImage detail = new ProductImage();
+            detail.setProduct(savedProduct);
+            detail.setImageUrl(detailUrls.get(index));
+            detail.setDisplayOrder(index + 1);
+            productImageRepository.save(detail);
+        }
         catalogCacheEvictor.evictProductAfterCommit(savedProduct.getProductId());
 
         return ProductResponse.from(savedProduct, productSpec);
