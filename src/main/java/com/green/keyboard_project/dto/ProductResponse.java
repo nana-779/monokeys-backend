@@ -2,9 +2,11 @@ package com.green.keyboard_project.dto;
 
 import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.entity.Product;
+import com.green.keyboard_project.entity.ProductImage;
 import com.green.keyboard_project.entity.ProductSpec;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 public record ProductResponse(
         int productId,
@@ -24,11 +26,31 @@ public record ProductResponse(
         Boolean isWireless,
         Integer switchPin,
         String switchType,
-        String keycapMaterial
+        String keycapMaterial,
+        List<ProductImageItem> detailImages
 ) {
+    public record ProductImageItem(
+            int imageId,
+            String imageUrl,
+            int displayOrder
+    ) {}
+
     public static ProductResponse from(Product product, ProductSpec spec) {
+        return from(product, spec, List.of());
+    }
+
+    public static ProductResponse from(Product product, ProductSpec spec, List<ProductImage> productImages) {
         Category category = product.getCategory();
         Category parent = category.getParent();
+        List<ProductImageItem> detailImageItems = productImages == null
+                ? List.of()
+                : productImages.stream()
+                        .filter(image -> image.getDisplayOrder() > 0)
+                        .map(image -> new ProductImageItem(
+                                image.getImageId(),
+                                image.getImageUrl(),
+                                image.getDisplayOrder()))
+                        .toList();
         return new ProductResponse(
                 product.getProductId(),
                 category.getName(),
@@ -47,6 +69,7 @@ public record ProductResponse(
                 spec == null ? null : spec.getIsWireless(),
                 spec == null ? null : spec.getSwitchPin(),
                 spec == null ? null : spec.getSwitchType(),
-                spec == null ? null : spec.getKeycapMaterial());
+                spec == null ? null : spec.getKeycapMaterial(),
+                detailImageItems);
     }
 }

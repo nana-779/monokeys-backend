@@ -7,6 +7,7 @@ import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.entity.Product;
 import com.green.keyboard_project.entity.ProductImage;
 import com.green.keyboard_project.entity.ProductSpec;
+import com.green.keyboard_project.exceptions.InvalidProductImageException;
 import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.repository.CategoryRepository;
 import com.green.keyboard_project.repository.ProductImageRepository;
@@ -17,7 +18,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -74,28 +81,41 @@ public class AdminProductService {
         }
         catalogCacheEvictor.evictProductAfterCommit(savedProduct.getProductId());
 
-        return ProductResponse.from(savedProduct, productSpec);
+        List<ProductImage> savedImages = productImageRepository
+                .findByProduct_ProductIdOrderByDisplayOrderAsc(savedProduct.getProductId());
+        return ProductResponse.from(savedProduct, productSpec, savedImages);
     }
 
     // 관리자 전체 상품 조회
     @Transactional(readOnly = true)
     public List<ProductResponse> getAllProducts() {
-        return productRepository.findAll().stream()
+        List<Product> products = productRepository.findAll().stream()
                 .filter(product -> !product.isDeleted())
+                .toList();
+        List<Integer> productIds = products.stream().map(Product::getProductId).toList();
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        Map<Integer, ProductSpec> specsByProduct = productSpecRepository.findAllById(productIds).stream()
+                .collect(Collectors.toMap(ProductSpec::getProductId, spec -> spec));
+        Map<Integer, List<ProductImage>> imagesByProduct = productImageRepository
+                .findByProduct_ProductIdInOrderByDisplayOrderAsc(productIds).stream()
+                .collect(Collectors.groupingBy(image -> image.getProduct().getProductId()));
+        return products.stream()
                 .map(product -> ProductResponse.from(
                         product,
-                        productSpecRepository.findById(product.getProductId()).orElse(null)))
+                        specsByProduct.get(product.getProductId()),
+                        imagesByProduct.getOrDefault(product.getProductId(), List.of())))
                 .toList();
     }
 
     // 관리자 상세 상품 조회
     @Transactional(readOnly = true)
     public ProductResponse getProduct(int productId) {
-        Product product = productRepository.findById(productId)
-                .filter(existing -> !existing.isDeleted())
-                .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다"));
+        Product product = findActiveProduct(productId);
         ProductSpec spec = productSpecRepository.findById(productId).orElse(null);
-        return ProductResponse.from(product, spec);
+        List<ProductImage> images = productImageRepository.findByProduct_ProductIdOrderByDisplayOrderAsc(productId);
+        return ProductResponse.from(product, spec, images);
     }
 
     // 관리자 상품 삭제 (soft delete 적용)
@@ -113,13 +133,35 @@ public class AdminProductService {
         catalogCacheEvictor.evictProductAfterCommit(productId);
     }
 
+    @Transactional(readOnly = true)
+    public void validateDetailImagesForUpdate(int productId, List<Integer> deleteDetailImageIds, int addedDetailCount) {
+        findActiveProduct(productId);
+        List<ProductImage> existingImages = productImageRepository
+                .findByProduct_ProductIdOrderByDisplayOrderAsc(productId);
+        Set<Integer> deleteIds = resolveDeleteDetailImageIds(existingImages, deleteDetailImageIds);
+        validateRemainingDetailImageLimit(existingImages, deleteIds.size(), addedDetailCount);
+    }
+
     // 관리자 상품 수정
     // 전달된 항목만 수정하고, 요청에서 빠진 항목은 기존 값을 유지
     @Transactional
     public ProductResponse updateProduct(int productId, UpdateProductRequest request, String imageUrl) {
-        Product product = productRepository.findById(productId)
-                .filter(existing -> !existing.isDeleted())
-                .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다"));
+        return updateProduct(productId, request, imageUrl, List.of());
+    }
+
+    @Transactional
+    public ProductResponse updateProduct(
+            int productId,
+            UpdateProductRequest request,
+            String imageUrl,
+            List<String> newDetailUrls
+    ) {
+        Product product = findActiveProduct(productId);
+        List<String> safeNewDetailUrls = newDetailUrls == null ? List.of() : newDetailUrls;
+        List<ProductImage> existingImages = productImageRepository
+                .findByProduct_ProductIdOrderByDisplayOrderAsc(productId);
+        Set<Integer> deleteIds = resolveDeleteDetailImageIds(existingImages, request.getDeleteDetailImageIds());
+        validateRemainingDetailImageLimit(existingImages, deleteIds.size(), safeNewDetailUrls.size());
 
         String previousParentId = parentCategoryId(product.getCategory());
         if (request.getCategoryId() != null) {
@@ -137,6 +179,10 @@ public class AdminProductService {
             syncPrimaryProductImage(product, imageUrl);
         }
         product.setUpdatedAt(LocalDateTime.now());
+
+        if (!deleteIds.isEmpty() || !safeNewDetailUrls.isEmpty()) {
+            updateDetailGallery(product, existingImages, deleteIds, safeNewDetailUrls);
+        }
 
         ProductSpec spec = productSpecRepository.findById(productId).orElse(null);
         if (spec == null) {
@@ -157,7 +203,9 @@ public class AdminProductService {
 
         ProductSpec savedSpec = productSpecRepository.save(spec);
         catalogCacheEvictor.evictProductAfterCommit(productId);
-        return ProductResponse.from(product, savedSpec);
+        List<ProductImage> updatedImages = productImageRepository
+                .findByProduct_ProductIdOrderByDisplayOrderAsc(productId);
+        return ProductResponse.from(product, savedSpec, updatedImages);
     }
 
     // 이미지 교체 전에 기존 URL을 조회해 수정 성공 후 기존 파일을 정리합니다.
@@ -174,20 +222,90 @@ public class AdminProductService {
         if (imageUrl == null || imageUrl.isBlank()) return;
         List<ProductImage> images = productImageRepository
                 .findByProduct_ProductIdOrderByDisplayOrderAsc(product.getProductId());
-        if (images.isEmpty()) {
-            ProductImage primary = new ProductImage();
-            primary.setProduct(product);
-            primary.setImageUrl(imageUrl);
-            primary.setDisplayOrder(0);
-            productImageRepository.save(primary);
-            return;
-        }
         ProductImage primary = images.stream()
                 .filter(img -> img.getDisplayOrder() == 0)
                 .findFirst()
-                .orElse(images.getFirst());
+                .orElse(null);
+        if (primary == null) {
+            primary = new ProductImage();
+            primary.setProduct(product);
+            primary.setDisplayOrder(0);
+        }
         primary.setImageUrl(imageUrl);
         productImageRepository.save(primary);
+    }
+
+    private Product findActiveProduct(int productId) {
+        return productRepository.findById(productId)
+                .filter(existing -> !existing.isDeleted())
+                .orElseThrow(() -> new ResourceNotFoundException("상품을 찾을 수 없습니다"));
+    }
+
+    private Set<Integer> resolveDeleteDetailImageIds(List<ProductImage> existingImages, List<Integer> requestedIds) {
+        if (requestedIds == null || requestedIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<Integer> validSecondaryIds = existingImages.stream()
+                .filter(img -> img.getDisplayOrder() > 0)
+                .map(ProductImage::getImageId)
+                .collect(Collectors.toSet());
+        Set<Integer> deleteIds = new LinkedHashSet<>();
+        for (Integer requestedId : requestedIds) {
+            if (requestedId == null || !validSecondaryIds.contains(requestedId)) {
+                throw new InvalidProductImageException("삭제할 상세 이미지를 찾을 수 없거나 대표 이미지는 삭제할 수 없습니다.");
+            }
+            deleteIds.add(requestedId);
+        }
+        return deleteIds;
+    }
+
+    private void validateRemainingDetailImageLimit(List<ProductImage> existingImages, int deleteCount, int addedCount) {
+        long currentSecondaryCount = existingImages.stream()
+                .filter(img -> img.getDisplayOrder() > 0)
+                .count();
+        if (currentSecondaryCount - deleteCount + addedCount > 9) {
+            throw new InvalidProductImageException("대표 이미지를 포함해 최대 10장까지 등록할 수 있습니다.");
+        }
+    }
+
+    private void updateDetailGallery(
+            Product product,
+            List<ProductImage> existingImages,
+            Set<Integer> deleteIds,
+            List<String> newDetailUrls
+    ) {
+        List<ProductImage> toDelete = existingImages.stream()
+                .filter(img -> deleteIds.contains(img.getImageId()))
+                .toList();
+        if (!toDelete.isEmpty()) {
+            productImageRepository.deleteAll(toDelete);
+            productImageRepository.flush();
+        }
+
+        List<ProductImage> remainingSecondary = existingImages.stream()
+                .filter(img -> img.getDisplayOrder() > 0 && !deleteIds.contains(img.getImageId()))
+                .sorted(Comparator.comparingInt(ProductImage::getDisplayOrder).thenComparingInt(ProductImage::getImageId))
+                .toList();
+
+        int nextOrder = 1;
+        List<ProductImage> toSave = new ArrayList<>();
+        for (ProductImage existing : remainingSecondary) {
+            if (existing.getDisplayOrder() != nextOrder) {
+                existing.setDisplayOrder(nextOrder);
+                toSave.add(existing);
+            }
+            nextOrder++;
+        }
+        for (String detailUrl : newDetailUrls) {
+            ProductImage added = new ProductImage();
+            added.setProduct(product);
+            added.setImageUrl(detailUrl);
+            added.setDisplayOrder(nextOrder++);
+            toSave.add(added);
+        }
+        if (!toSave.isEmpty()) {
+            productImageRepository.saveAll(toSave);
+        }
     }
 
     // 카테고리 보조 메서드
