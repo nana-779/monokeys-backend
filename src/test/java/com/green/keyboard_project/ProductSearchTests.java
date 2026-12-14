@@ -143,6 +143,59 @@ class ProductSearchTests {
                 .andExpect(jsonPath("$.data[0]").value("저소음"));
     }
 
+    @Test
+    void filtersPcbProductsByLayoutSubcategoriesAlongsideTypeSubcategories() throws Exception {
+        Category housingCat = categoryRepository.save(new Category("housing", null, "하우징", 1));
+        Category housingAlu = categoryRepository.save(new Category("housing-alu", housingCat, "알루미늄", 1));
+        Category pcbCat = categoryRepository.save(new Category("pcb", null, "기판 (PCB)", 2));
+        Category kb65 = categoryRepository.save(new Category("kb-65", pcbCat, "65%", 1));
+        Category kb75 = categoryRepository.save(new Category("kb-75", pcbCat, "75%", 2));
+        Category kbTkl = categoryRepository.save(new Category("kb-tkl", pcbCat, "텐키리스", 3));
+        Category hotswap = categoryRepository.save(new Category("pcb-hotswap", pcbCat, "핫스왑", 4));
+        Category solder = categoryRepository.save(new Category("pcb-solder", pcbCat, "솔더링", 5));
+        Category wireless = categoryRepository.save(new Category("pcb-wireless", pcbCat, "유무선/블루투스", 6));
+
+        // 동일 layout(65)을 가진 하우징은 PCB 65% 필터에 섞이면 안 됨
+        Product alu65 = createProduct(housingAlu, "Alu 65 하우징", "하우징", 190000, 5, true, false);
+        saveSpec(alu65, "65", "알루미늄", null, null);
+
+        Product pcb65Hotswap = createProduct(hotswap, "65% 핫스왑 기판", "65배열", 55000, 10, true, false);
+        saveSpec(pcb65Hotswap, "65", null, null, null);
+
+        Product pcb65Wireless = createProduct(wireless, "65% 무선 기판", "65배열 무선", 69000, 10, true, false);
+        saveSpec(pcb65Wireless, "65", null, null, null);
+
+        Product pcb75Solder = createProduct(solder, "75% 솔더링 기판", "75배열", 45000, 10, true, false);
+        saveSpec(pcb75Solder, "75", null, null, null);
+
+        Product pcb87Hotswap = createProduct(hotswap, "87키 핫스왑 기판", "TKL", 59000, 10, true, false);
+        saveSpec(pcb87Hotswap, "87", null, null, null);
+
+        mvc.perform(get("/api/products").param("category", "pcb").param("subcategory", kb65.getCategoryId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2));
+
+        mvc.perform(get("/api/products").param("category", "pcb").param("subcategory", kb75.getCategoryId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].name").value("75% 솔더링 기판"));
+
+        mvc.perform(get("/api/products").param("category", "pcb").param("subcategory", kbTkl.getCategoryId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].name").value("87키 핫스왑 기판"));
+
+        // 대분류 없이 kb-65 직접 조회 시에도 하우징(alu65)은 제외되고 PCB 2건만 조회되어야 함
+        mvc.perform(get("/api/products").param("subcategory", kb65.getCategoryId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2));
+
+        // 기존 방식(핫스왑) 필터도 정상 동작해야 함
+        mvc.perform(get("/api/products").param("category", "pcb").param("subcategory", hotswap.getCategoryId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2));
+    }
+
     private Product createProduct(
             Category category,
             String name,
