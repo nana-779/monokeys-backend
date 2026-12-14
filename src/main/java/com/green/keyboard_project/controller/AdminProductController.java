@@ -60,11 +60,7 @@ public class AdminProductController {
         if (image.isEmpty()) {
             throw new InvalidProductImageException("대표 이미지 파일이 비어 있습니다.");
         }
-        for (int index = 0; index < details.size(); index++) {
-            if (details.get(index).isEmpty()) {
-                throw new InvalidProductImageException("상세 이미지 " + (index + 1) + "번째 파일이 비어 있습니다.");
-            }
-        }
+        validateNonEmptyDetailImages(details);
         if (details.size() > 9) {
             throw new InvalidProductImageException("대표 이미지를 포함해 최대 10장까지 등록할 수 있습니다.");
         }
@@ -77,13 +73,7 @@ public class AdminProductController {
             created = adminProductService.createProduct(request, primaryUrl, detailUrls);
         } catch (RuntimeException e) {
             if (primaryUrl != null) detailUrls.add(primaryUrl);
-            for (var url : detailUrls) {
-                try {
-                    imageStorageService.deleteByUrl(url);
-                } catch (RuntimeException cleanupError) {
-                    e.addSuppressed(cleanupError);
-                }
-            }
+            cleanupUploadedUrls(detailUrls, e);
             throw e;
         }
         return ResponseEntity.created(URI.create("/api/admin/products/" + created.productId()))
@@ -91,22 +81,59 @@ public class AdminProductController {
     }
 
     // 관리자 상품 수정
+    @Operation(description = "대표 이미지(image), 삭제할 상세 이미지 ID(deleteDetailImageIds), 추가할 상세 이미지(detailImages)를 함께 전송해 수정합니다. 대표 이미지를 포함해 최대 10장까지 등록할 수 있습니다.")
     @PatchMapping(value = "/{productId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> updateProduct(
             @PathVariable int productId,
             @Valid @RequestPart("product") UpdateProductRequest request,
-            @RequestPart(value = "image", required = false) MultipartFile image
+            @RequestPart(value = "image", required = false) MultipartFile image,
+            @ArraySchema(maxItems = 9, schema = @Schema(type = "string", format = "binary"))
+            @RequestPart(value = "detailImages", required = false) List<MultipartFile> detailImages
     ) {
-        String newImageUrl = image != null && !image.isEmpty() ? imageStorageService.store(image) : null;
+        var details = detailImages == null ? List.<MultipartFile>of() : detailImages;
+        if (image != null && image.isEmpty()) {
+            throw new InvalidProductImageException("대표 이미지 파일이 비어 있습니다.");
+        }
+        validateNonEmptyDetailImages(details);
+        adminProductService.validateDetailImagesForUpdate(productId, request.getDeleteDetailImageIds(), details.size());
+
+        String newImageUrl = null;
+        List<String> newDetailUrls = new ArrayList<>();
         ProductResponse updated;
         try {
-            updated = adminProductService.updateProduct(productId, request, newImageUrl);
+            if (image != null) {
+                newImageUrl = imageStorageService.store(image);
+            }
+            for (var file : details) {
+                newDetailUrls.add(imageStorageService.store(file));
+            }
+            updated = adminProductService.updateProduct(productId, request, newImageUrl, newDetailUrls);
         } catch (RuntimeException e) {
-            imageStorageService.deleteByUrl(newImageUrl);
+            List<String> uploadedUrls = new ArrayList<>(newDetailUrls);
+            if (newImageUrl != null) uploadedUrls.add(newImageUrl);
+            cleanupUploadedUrls(uploadedUrls, e);
             throw e;
         }
         // 주문내역에서 사용할 수 있도록 교체 전 이미지 파일도 보존합니다.
         return ResponseEntity.ok(ApiResponse.ok(updated));
+    }
+
+    private void validateNonEmptyDetailImages(List<MultipartFile> details) {
+        for (int index = 0; index < details.size(); index++) {
+            if (details.get(index).isEmpty()) {
+                throw new InvalidProductImageException("상세 이미지 " + (index + 1) + "번째 파일이 비어 있습니다.");
+            }
+        }
+    }
+
+    private void cleanupUploadedUrls(List<String> urls, RuntimeException cause) {
+        for (var url : urls) {
+            try {
+                imageStorageService.deleteByUrl(url);
+            } catch (RuntimeException cleanupError) {
+                cause.addSuppressed(cleanupError);
+            }
+        }
     }
 
     // 상품을 논리 삭제하며 주문내역에 필요한 이미지 파일은 보존합니다.
