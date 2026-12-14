@@ -1,5 +1,7 @@
 package com.green.keyboard_project.dto;
 
+import java.util.List;
+
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -56,4 +58,6 @@ public class CreateProductRequest {
 
     @Size(max = 50)
     private String keycapMaterial;
+
+    private List<String> detailImageRoles;
 }

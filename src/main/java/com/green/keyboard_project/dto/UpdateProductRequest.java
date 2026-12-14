@@ -9,6 +9,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.util.List;
+import java.util.Map;
 
 @Getter
 @Setter
@@ -58,4 +59,8 @@ public class UpdateProductRequest {
     private String keycapMaterial;
 
     private List<Integer> deleteDetailImageIds;
+
+    private Map<Integer, String> detailImageRoles;
+
+    private List<String> newDetailImageRoles;
 }

@@ -28,4 +28,8 @@ public class ProductImage {
 
     @Column(name = "display_order", nullable = false)
     private int displayOrder;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "image_role", nullable = false, length = 30)
+    private ProductImageRole imageRole = ProductImageRole.DEFAULT;
 }

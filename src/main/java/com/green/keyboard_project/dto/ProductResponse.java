@@ -3,6 +3,7 @@ package com.green.keyboard_project.dto;
 import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.entity.Product;
 import com.green.keyboard_project.entity.ProductImage;
+import com.green.keyboard_project.entity.ProductImageRole;
 import com.green.keyboard_project.entity.ProductSpec;
 
 import java.time.LocalDateTime;
@@ -32,7 +33,8 @@ public record ProductResponse(
     public record ProductImageItem(
             int imageId,
             String imageUrl,
-            int displayOrder
+            int displayOrder,
+            ProductImageRole imageRole
     ) {}
 
     public static ProductResponse from(Product product, ProductSpec spec) {
@@ -49,7 +51,10 @@ public record ProductResponse(
                         .map(image -> new ProductImageItem(
                                 image.getImageId(),
                                 image.getImageUrl(),
-                                image.getDisplayOrder()))
+                                image.getDisplayOrder(),
+                                image.getImageRole() == null
+                                        ? ProductImageRole.DEFAULT
+                                        : image.getImageRole()))
                         .toList();
         return new ProductResponse(
                 product.getProductId(),
