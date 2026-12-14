@@ -8,6 +8,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.util.List;
+
 @Getter
 @Setter
 @NoArgsConstructor
@@ -54,4 +56,6 @@ public class UpdateProductRequest {
     @Pattern(regexp = ".*\\S.*", message = "키캡 소재는 공백일 수 없습니다.")
     @Size(max = 50)
     private String keycapMaterial;
+
+    private List<Integer> deleteDetailImageIds;
 }

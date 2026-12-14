@@ -219,4 +219,107 @@ class AdminProductSyncTests {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false));
     }
+
+    @Test
+    void updateProductAddsDeletesAndReordersDetailImages() throws Exception {
+        CreateProductRequest createReq = new CreateProductRequest();
+        createReq.setCategoryId(subCategory.getCategoryId());
+        createReq.setName("서브 갤러리 수정 테스트");
+        createReq.setBasePrice(120000);
+        createReq.setStockQuantity(5);
+        var created = adminProductService.createProduct(
+                createReq,
+                "http://localhost:8080/uploads/products/primary.jpg",
+                List.of(
+                        "http://localhost:8080/uploads/products/detail-1.jpg",
+                        "http://localhost:8080/uploads/products/detail-2.jpg"
+                )
+        );
+        assertThat(created.detailImages()).hasSize(2);
+        int firstDetailId = created.detailImages().get(0).imageId();
+
+        doReturn("http://localhost:8080/uploads/products/detail-3.jpg")
+                .doReturn("http://localhost:8080/uploads/products/detail-4.jpg")
+                .when(storage).store(any());
+
+        String updateJson = "{\"name\":\"서브 갤러리 수정 테스트\",\"deleteDetailImageIds\":[" + firstDetailId + "]}";
+        var request = MockMvcRequestBuilders.multipart("/api/admin/products/" + created.productId())
+                .file(new MockMultipartFile("product", "", MediaType.APPLICATION_JSON_VALUE, updateJson.getBytes(StandardCharsets.UTF_8)))
+                .file(new MockMultipartFile("detailImages", "detail-3.jpg", "image/jpeg", new byte[]{1, 2, 3}))
+                .file(new MockMultipartFile("detailImages", "detail-4.jpg", "image/jpeg", new byte[]{4, 5, 6}))
+                .with(req -> {
+                    req.setMethod("PATCH");
+                    return req;
+                })
+                .cookie(adminCookie);
+
+        mvc.perform(request)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.detailImages.length()").value(3))
+                .andExpect(jsonPath("$.data.detailImages[0].imageUrl").value("http://localhost:8080/uploads/products/detail-2.jpg"))
+                .andExpect(jsonPath("$.data.detailImages[0].displayOrder").value(1))
+                .andExpect(jsonPath("$.data.detailImages[1].imageUrl").value("http://localhost:8080/uploads/products/detail-3.jpg"))
+                .andExpect(jsonPath("$.data.detailImages[1].displayOrder").value(2))
+                .andExpect(jsonPath("$.data.detailImages[2].imageUrl").value("http://localhost:8080/uploads/products/detail-4.jpg"))
+                .andExpect(jsonPath("$.data.detailImages[2].displayOrder").value(3));
+
+        var detail = productService.getProductById(created.productId());
+        assertThat(detail.getGalleryImages()).containsExactly(
+                "http://localhost:8080/uploads/products/primary.jpg",
+                "http://localhost:8080/uploads/products/detail-2.jpg",
+                "http://localhost:8080/uploads/products/detail-3.jpg",
+                "http://localhost:8080/uploads/products/detail-4.jpg"
+        );
+    }
+
+    @Test
+    void rejectsInvalidDetailImageUpdateBeforeStoring() throws Exception {
+        CreateProductRequest createReq = new CreateProductRequest();
+        createReq.setCategoryId(subCategory.getCategoryId());
+        createReq.setName("서브 갤러리 검증 테스트");
+        createReq.setBasePrice(90000);
+        createReq.setStockQuantity(2);
+        var created = adminProductService.createProduct(
+                createReq,
+                "http://localhost:8080/uploads/products/primary.jpg",
+                List.of(
+                        "http://localhost:8080/uploads/products/d1.jpg",
+                        "http://localhost:8080/uploads/products/d2.jpg"
+                )
+        );
+        int primaryImageId = productImageRepository
+                .findByProduct_ProductIdOrderByDisplayOrderAsc(created.productId())
+                .getFirst()
+                .getImageId();
+
+        // 1) 대표 이미지 ID를 deleteDetailImageIds로 삭제 시도 시 거절 + 저장 미호출
+        mvc.perform(MockMvcRequestBuilders.multipart("/api/admin/products/" + created.productId())
+                        .file(new MockMultipartFile("product", "", MediaType.APPLICATION_JSON_VALUE,
+                                ("{\"deleteDetailImageIds\":[" + primaryImageId + "]}").getBytes(StandardCharsets.UTF_8)))
+                        .file(new MockMultipartFile("detailImages", "d3.jpg", "image/jpeg", new byte[]{1}))
+                        .with(req -> {
+                            req.setMethod("PATCH");
+                            return req;
+                        })
+                        .cookie(adminCookie))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("대표 이미지는 삭제할 수 없습니다")));
+
+        // 2) 기존 2장 + 신규 8장 = 상세 10장(총 11장) 초과 시 거절 + 저장 미호출
+        var exceedReq = MockMvcRequestBuilders.multipart("/api/admin/products/" + created.productId())
+                .file(new MockMultipartFile("product", "", MediaType.APPLICATION_JSON_VALUE, "{}".getBytes(StandardCharsets.UTF_8)));
+        for (int i = 0; i < 8; i++) {
+            exceedReq.file(new MockMultipartFile("detailImages", "add-" + i + ".jpg", "image/jpeg", new byte[]{1}));
+        }
+        exceedReq.with(req -> {
+            req.setMethod("PATCH");
+            return req;
+        }).cookie(adminCookie);
+
+        mvc.perform(exceedReq)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("최대 10장")));
+
+        verify(storage, never()).store(any());
+    }
 }
