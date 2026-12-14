@@ -30,6 +30,6 @@ public class ProductImage {
     private int displayOrder;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "image_role", nullable = false, length = 30)
+    @Column(name = "image_role", nullable = false, length = 30, columnDefinition = "varchar(30) default 'DEFAULT'")
     private ProductImageRole imageRole = ProductImageRole.DEFAULT;
 }
