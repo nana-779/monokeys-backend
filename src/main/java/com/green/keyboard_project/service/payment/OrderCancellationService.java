@@ -196,9 +196,13 @@ public class OrderCancellationService {
     private static Cancellation findConfirmed(Target target, int amount, String markedReason,
                                               Set<String> previousKeys, Snapshot after) {
         int expectedBalance = target.remaining() - amount;
-        String expectedStatus = expectedBalance == 0 ? "CANCELED" : "PARTIAL_CANCELED";
-        if (!matchesPayment(target, after) || after.virtualAccount() || after.balance() != expectedBalance
-                || !expectedStatus.equals(after.status())) return null;
+        if (!matchesPayment(target, after) || after.virtualAccount() || after.balance() != expectedBalance) return null;
+        // 이전 부분 취소가 있으면 잔액을 모두 취소한 뒤에도 토스가 PARTIAL_CANCELED를 반환할 수 있습니다.
+        boolean statusMatches = expectedBalance == 0
+                ? "CANCELED".equals(after.status())
+                    || (target.remaining() < target.total() && "PARTIAL_CANCELED".equals(after.status()))
+                : "PARTIAL_CANCELED".equals(after.status());
+        if (!statusMatches) return null;
         var matches = after.cancellations().stream()
                 .filter(row -> markedReason.equals(row.reason()) && amount == row.amount()
                         && "DONE".equals(row.status()) && row.canceledAt() != null

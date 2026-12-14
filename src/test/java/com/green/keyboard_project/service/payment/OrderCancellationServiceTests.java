@@ -211,6 +211,32 @@ class OrderCancellationServiceTests {
                         e -> assertThat(e.code()).isEqualTo("FULL_CANCELLATION_ONLY"));
     }
 
+    @Test
+    void remainingRefundWithZeroBalanceAndPartialCanceledStatusCanBeReconciled() {
+        var remaining = new Target(21, "ORD-TEST", "synthetic-key", 10_000, 8_000);
+        var earlier = new Cancellation("earlier-tx", "이전 부분 취소", 2_000, CANCELLED_AT, "DONE");
+        var finalRefund = cancellation(MARKED_REASON, 8_000);
+        when(store.pendingWorkflow(31)).thenReturn(new Pending(remaining, 31, 8_000, REASON));
+        when(gateway.lookup("synthetic-key"))
+                .thenReturn(snapshot("PARTIAL_CANCELED", 0, false, earlier, finalRefund));
+
+        assertThat(service.reconcileWorkflow(31).status()).isEqualTo("CANCELLATION_CONFIRMED");
+
+        verify(store).complete(21, 31, finalRefund);
+        verify(gateway, never()).cancel(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void initialFullRefundStillRequiresCanceledStatusAtZeroBalance() {
+        when(store.pendingWorkflow(31)).thenReturn(new Pending(TARGET, 31, 10_000, REASON));
+        when(gateway.lookup("synthetic-key"))
+                .thenReturn(snapshot("PARTIAL_CANCELED", 0, false, cancellation(MARKED_REASON, 10_000)));
+
+        assertThat(service.reconcileWorkflow(31).status()).isEqualTo("PENDING_CONFIRMATION");
+
+        verify(store, never()).complete(anyInt(), anyInt(), any());
+    }
+
     private void reserve(OrderCancellationRequest request) {
         when(store.inspect("ORD-TEST", 7)).thenReturn(TARGET);
         when(store.reserve(TARGET, 7, request)).thenReturn(31);
