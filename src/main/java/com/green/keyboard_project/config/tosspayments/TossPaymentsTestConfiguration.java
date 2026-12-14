@@ -25,9 +25,9 @@ public class TossPaymentsTestConfiguration {
         return TossPaymentsTestCredentials.fromSecretKey(secretKey);
     }
 
-    // 테스트 결제 설정과 전액 취소 설정이 모두 켜진 로컬 프로필에서만 취소 클라이언트를 등록합니다.
+    // 테스트 결제 설정과 전액 취소 설정이 모두 켜진 로컬과 aws 프로필에서만 취소 클라이언트를 등록합니다.
     @Bean
-    @Profile("local & !prod & !production")
+    @Profile("(local | aws) & !prod & !production")
     @ConditionalOnProperty(prefix = "toss.payments.test", name = "full-cancel-enabled", havingValue = "true")
     TossCancellationGateway tossCancellationGateway(TossPaymentsTestCredentials credentials) {
         return new TossCancellationClient(credentials);
