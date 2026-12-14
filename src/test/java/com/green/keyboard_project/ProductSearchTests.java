@@ -171,6 +171,9 @@ class ProductSearchTests {
         Product pcb87Hotswap = createProduct(hotswap, "87키 핫스왑 기판", "TKL", 59000, 10, true, false);
         saveSpec(pcb87Hotswap, "87", null, null, null);
 
+        Product pcb87TklSlash = createProduct(wireless, "87/TKL 무선 기판", "TKL 듀얼", 65000, 10, true, false);
+        saveSpec(pcb87TklSlash, "87/TKL", null, null, null);
+
         mvc.perform(get("/api/products").param("category", "pcb").param("subcategory", kb65.getCategoryId()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(2));
@@ -182,8 +185,7 @@ class ProductSearchTests {
 
         mvc.perform(get("/api/products").param("category", "pcb").param("subcategory", kbTkl.getCategoryId()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.totalElements").value(1))
-                .andExpect(jsonPath("$.data.content[0].name").value("87키 핫스왑 기판"));
+                .andExpect(jsonPath("$.data.totalElements").value(2));
 
         // 대분류 없이 kb-65 직접 조회 시에도 하우징(alu65)은 제외되고 PCB 2건만 조회되어야 함
         mvc.perform(get("/api/products").param("subcategory", kb65.getCategoryId()))

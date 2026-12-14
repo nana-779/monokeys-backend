@@ -290,7 +290,7 @@ public class ProductService {
     private static final Map<String, Set<String>> PCB_LAYOUT_SUBCATEGORY_TARGETS = Map.of(
             "kb-65", Set.of("65", "65%"),
             "kb-75", Set.of("75", "75%"),
-            "kb-tkl", Set.of("87", "87키", "tkl", "tenkeyless")
+            "kb-tkl", Set.of("87", "87키", "87/tkl", "tkl", "tenkeyless")
     );
 
     private Specification<Product> buildProductSearchSpec(String category, String subcategory, String keyword) {
