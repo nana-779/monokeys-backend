@@ -76,8 +76,9 @@ public class GlobalExceptionHandler {
         String resultMessage = "";
         List<FieldError> errors = e.getBindingResult().getFieldErrors();
         for (FieldError error : errors) {
-            resultMessage = resultMessage + error.getField() + "은(는)" +
-                    error.getDefaultMessage() + "\n";
+            // @AssertTrue는 isXxx() 메서드 이름이 필드명으로 잡혀 내부 이름이 노출되므로 미리 정한 문구만 사용
+            String prefix = "AssertTrue".equals(error.getCode()) ? "" : error.getField() + "은(는)";
+            resultMessage = resultMessage + prefix + error.getDefaultMessage() + "\n";
         }
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.fail(resultMessage));
