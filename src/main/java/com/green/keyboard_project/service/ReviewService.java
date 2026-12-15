@@ -460,7 +460,7 @@ public class ReviewService {
                     && receiptConfirmedAt != null;
             boolean paid = paymentStatus == Payment.PaymentStatusType.PAID && cancelledAt == null;
             boolean hasBlockingRefund = paymentId != null && blockedPaymentIds.contains(paymentId);
-            boolean orderEligible = receiptConfirmed && paid && !hasBlockingRefund;
+            boolean orderEligible = receiptConfirmed && paid;
 
             List<OrderItem> items = itemsByOrderId.getOrDefault(orderId, List.of());
             int writableCount = 0;
@@ -482,7 +482,7 @@ public class ReviewService {
                     buildOnlyCount++;
                     continue;
                 }
-                if (orderEligible) {
+                if (orderEligible && (paymentId == null || !isItemBlockedByRefund(paymentId, item))) {
                     writableCount++;
                 }
             }
