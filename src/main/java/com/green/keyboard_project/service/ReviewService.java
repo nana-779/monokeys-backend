@@ -326,7 +326,12 @@ public class ReviewService {
         boolean paid = payment != null
                 && payment.getPaymentStatus() == Payment.PaymentStatusType.PAID
                 && payment.getCancelledAt() == null;
-        boolean hasBlockingRefund = payment != null && hasBlockingRefund(payment.getPaymentId());
+        List<Refund> blockingRefunds = payment == null
+                ? List.of()
+                : refundRepository.findByPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()).stream()
+                .filter(refund -> isBlockingRefundStatus(refund.getStatus()))
+                .toList();
+        boolean hasBlockingRefund = !blockingRefunds.isEmpty();
 
         List<OrderItem> items = orderItemRepository.findMyOrderItems(List.of(order.getOrderId()));
         List<Integer> itemIds = items.stream().map(OrderItem::getOrderItemId).toList();
@@ -432,6 +437,12 @@ public class ReviewService {
         Set<Integer> blockedPaymentIds = paymentIds.isEmpty()
                 ? Set.of()
                 : new HashSet<>(reviewRepository.findPaymentIdsWithBlockingRefund(paymentIds));
+
+        Map<Integer, List<Refund>> blockingRefundsByPaymentId = blockedPaymentIds.isEmpty()
+                ? Map.of()
+                : refundRepository.findByPayment_PaymentIdIn(blockedPaymentIds).stream()
+                .filter(refund -> isBlockingRefundStatus(refund.getStatus()))
+                .collect(Collectors.groupingBy(refund -> refund.getPayment().getPaymentId()));
 
         List<OrderItem> allItems = orderItemRepository.findMyOrderItems(orderIds);
         Map<Integer, List<OrderItem>> itemsByOrderId = new HashMap<>();
