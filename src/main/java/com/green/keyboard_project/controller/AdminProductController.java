@@ -64,6 +64,7 @@ public class AdminProductController {
         if (details.size() > 9) {
             throw new InvalidProductImageException("대표 이미지를 포함해 최대 10장까지 등록할 수 있습니다.");
         }
+        adminProductService.validateDetailImageRolesForCreate(request.getDetailImageRoles(), details.size());
         String primaryUrl = null;
         List<String> detailUrls = new ArrayList<>();
         ProductResponse created;
@@ -95,7 +96,13 @@ public class AdminProductController {
             throw new InvalidProductImageException("대표 이미지 파일이 비어 있습니다.");
         }
         validateNonEmptyDetailImages(details);
-        adminProductService.validateDetailImagesForUpdate(productId, request.getDeleteDetailImageIds(), details.size());
+        adminProductService.validateDetailImagesForUpdate(
+                productId,
+                request.getDeleteDetailImageIds(),
+                request.getDetailImageRoles(),
+                request.getNewDetailImageRoles(),
+                details.size()
+        );
 
         String newImageUrl = null;
         List<String> newDetailUrls = new ArrayList<>();

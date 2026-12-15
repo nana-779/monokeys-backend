@@ -8,12 +8,15 @@ import com.green.keyboard_project.dto.product.ProductResponseDto;
 import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.entity.Product;
 import com.green.keyboard_project.entity.ProductImage;
+import com.green.keyboard_project.entity.ProductImageRole;
 import com.green.keyboard_project.entity.ProductSpec;
 import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.repository.CategoryRepository;
 import com.green.keyboard_project.repository.ProductImageRepository;
 import com.green.keyboard_project.repository.ProductRepository;
 import com.green.keyboard_project.repository.ProductSpecRepository;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
@@ -37,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
@@ -211,21 +215,32 @@ public class ProductService {
         if (!thumb.isBlank()) {
             orderedUrls.add(thumb);
         }
+        Map<String, ProductImage> detailEntityByUrl = new LinkedHashMap<>();
         if (galleryEntities != null) {
             for (ProductImage entity : galleryEntities) {
                 String url = entity.getImageUrl();
-                if (url != null && !url.isBlank() && !orderedUrls.contains(url)) {
-                    orderedUrls.add(url);
+                if (url != null && !url.isBlank()) {
+                    if (!orderedUrls.contains(url)) {
+                        orderedUrls.add(url);
+                    }
+                    if (entity.getDisplayOrder() > 0) {
+                        detailEntityByUrl.putIfAbsent(url, entity);
+                    }
                 }
             }
         }
 
         for (int i = 0; i < orderedUrls.size(); i++) {
             String url = orderedUrls.get(i);
+            ProductImage matchedDetail = (i == 0 && !thumb.isBlank()) ? null : detailEntityByUrl.get(url);
+            String imageRole = (matchedDetail != null && matchedDetail.getImageRole() != null)
+                    ? matchedDetail.getImageRole().name()
+                    : ProductImageRole.DEFAULT.name();
             images.add(ProductResponseDto.MediaDto.builder()
                     .id(p.getProductId() + "-" + i)
                     .url(url)
                     .alt(orderedUrls.size() == 1 ? p.getName() : p.getName() + " 이미지 " + (i + 1))
+                    .imageRole(imageRole)
                     .build());
             gallery.add(url);
         }
@@ -284,6 +299,12 @@ public class ProductService {
         return pins;
     }
 
+    private static final Map<String, Set<String>> PCB_LAYOUT_SUBCATEGORY_TARGETS = Map.of(
+            "kb-65", Set.of("65", "65%"),
+            "kb-75", Set.of("75", "75%"),
+            "kb-tkl", Set.of("87", "87키", "87/tkl", "tkl", "tenkeyless")
+    );
+
     private Specification<Product> buildProductSearchSpec(String category, String subcategory, String keyword) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
@@ -307,7 +328,14 @@ public class ProductService {
                     ));
                 }
                 if (hasSubcategory) {
-                    predicates.add(cb.equal(categoryJoin.get("categoryId"), subcategory));
+                    predicates.add(buildSubcategoryPredicate(
+                            subcategory,
+                            root,
+                            query,
+                            cb,
+                            categoryJoin,
+                            parentJoin
+                    ));
                 }
 
                 for (String token : tokens) {
@@ -336,6 +364,36 @@ public class ProductService {
 
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+    }
+
+    /**
+     * 배열 기반 하위 카테고리(kb-65/75/tkl) 선택 시 전용 상품뿐 아니라
+     * PCB 카테고리 상품의 layout 스펙(65, 75, 87/TKL)까지 교차 조회합니다.
+     */
+    private Predicate buildSubcategoryPredicate(
+            String normalizedSubcategory,
+            Root<Product> root,
+            CriteriaQuery<?> query,
+            CriteriaBuilder cb,
+            Join<Product, Category> categoryJoin,
+            Join<Category, Category> parentJoin
+    ) {
+        Predicate exactMatch = cb.equal(categoryJoin.get("categoryId"), normalizedSubcategory);
+        Set<String> layoutTargets = PCB_LAYOUT_SUBCATEGORY_TARGETS.get(normalizedSubcategory);
+        if (layoutTargets == null) {
+            return exactMatch;
+        }
+        Subquery<Integer> layoutSubquery = query.subquery(Integer.class);
+        Root<ProductSpec> specRoot = layoutSubquery.from(ProductSpec.class);
+        layoutSubquery.select(cb.literal(1)).where(
+                cb.equal(specRoot.get("productId"), root.get("productId")),
+                cb.lower(cb.trim(cb.coalesce(specRoot.get("layout"), ""))).in(layoutTargets)
+        );
+        Predicate isPcbCategory = cb.or(
+                cb.equal(categoryJoin.get("categoryId"), "pcb"),
+                cb.equal(parentJoin.get("categoryId"), "pcb")
+        );
+        return cb.or(exactMatch, cb.and(isPcbCategory, cb.exists(layoutSubquery)));
     }
 
     private List<String> extractSearchTokens(String keyword) {

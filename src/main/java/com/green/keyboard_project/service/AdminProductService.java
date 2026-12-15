@@ -6,6 +6,7 @@ import com.green.keyboard_project.dto.UpdateProductRequest;
 import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.entity.Product;
 import com.green.keyboard_project.entity.ProductImage;
+import com.green.keyboard_project.entity.ProductImageRole;
 import com.green.keyboard_project.entity.ProductSpec;
 import com.green.keyboard_project.exceptions.InvalidProductImageException;
 import com.green.keyboard_project.exceptions.ResourceNotFoundException;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -71,12 +73,18 @@ public class AdminProductService {
         productSpec.setKeycapMaterial(request.getKeycapMaterial());
 
         productSpecRepository.save(productSpec);
+        List<String> safeDetailUrls = detailUrls == null ? List.of() : detailUrls;
+        List<ProductImageRole> detailRoles = resolvePositionalImageRoles(
+                request.getDetailImageRoles(),
+                safeDetailUrls.size()
+        );
         syncPrimaryProductImage(savedProduct, imageUrl);
-        for (int index = 0; index < detailUrls.size(); index++) {
+        for (int index = 0; index < safeDetailUrls.size(); index++) {
             ProductImage detail = new ProductImage();
             detail.setProduct(savedProduct);
-            detail.setImageUrl(detailUrls.get(index));
+            detail.setImageUrl(safeDetailUrls.get(index));
             detail.setDisplayOrder(index + 1);
+            detail.setImageRole(detailRoles.get(index));
             productImageRepository.save(detail);
         }
         catalogCacheEvictor.evictProductAfterCommit(savedProduct.getProductId());
@@ -133,13 +141,30 @@ public class AdminProductService {
         catalogCacheEvictor.evictProductAfterCommit(productId);
     }
 
+    public void validateDetailImageRolesForCreate(List<String> detailImageRoles, int detailCount) {
+        resolvePositionalImageRoles(detailImageRoles, detailCount);
+    }
+
     @Transactional(readOnly = true)
     public void validateDetailImagesForUpdate(int productId, List<Integer> deleteDetailImageIds, int addedDetailCount) {
+        validateDetailImagesForUpdate(productId, deleteDetailImageIds, null, null, addedDetailCount);
+    }
+
+    @Transactional(readOnly = true)
+    public void validateDetailImagesForUpdate(
+            int productId,
+            List<Integer> deleteDetailImageIds,
+            Map<Integer, String> detailImageRoles,
+            List<String> newDetailImageRoles,
+            int addedDetailCount
+    ) {
         findActiveProduct(productId);
         List<ProductImage> existingImages = productImageRepository
                 .findByProduct_ProductIdOrderByDisplayOrderAsc(productId);
         Set<Integer> deleteIds = resolveDeleteDetailImageIds(existingImages, deleteDetailImageIds);
         validateRemainingDetailImageLimit(existingImages, deleteIds.size(), addedDetailCount);
+        resolveExistingDetailImageRoles(existingImages, deleteIds, detailImageRoles);
+        resolvePositionalImageRoles(newDetailImageRoles, addedDetailCount);
     }
 
     // 관리자 상품 수정
@@ -162,6 +187,15 @@ public class AdminProductService {
                 .findByProduct_ProductIdOrderByDisplayOrderAsc(productId);
         Set<Integer> deleteIds = resolveDeleteDetailImageIds(existingImages, request.getDeleteDetailImageIds());
         validateRemainingDetailImageLimit(existingImages, deleteIds.size(), safeNewDetailUrls.size());
+        Map<Integer, ProductImageRole> roleUpdates = resolveExistingDetailImageRoles(
+                existingImages,
+                deleteIds,
+                request.getDetailImageRoles()
+        );
+        List<ProductImageRole> newDetailRoles = resolvePositionalImageRoles(
+                request.getNewDetailImageRoles(),
+                safeNewDetailUrls.size()
+        );
 
         String previousParentId = parentCategoryId(product.getCategory());
         if (request.getCategoryId() != null) {
@@ -180,8 +214,8 @@ public class AdminProductService {
         }
         product.setUpdatedAt(LocalDateTime.now());
 
-        if (!deleteIds.isEmpty() || !safeNewDetailUrls.isEmpty()) {
-            updateDetailGallery(product, existingImages, deleteIds, safeNewDetailUrls);
+        if (!deleteIds.isEmpty() || !safeNewDetailUrls.isEmpty() || !roleUpdates.isEmpty()) {
+            updateDetailGallery(product, existingImages, deleteIds, safeNewDetailUrls, roleUpdates, newDetailRoles);
         }
 
         ProductSpec spec = productSpecRepository.findById(productId).orElse(null);
@@ -268,11 +302,51 @@ public class AdminProductService {
         }
     }
 
+    private List<ProductImageRole> resolvePositionalImageRoles(List<String> rawRoles, int imageCount) {
+        if (rawRoles != null && rawRoles.size() > imageCount) {
+            throw new InvalidProductImageException("상세 이미지 역할 목록 개수가 업로드한 이미지 수보다 많습니다.");
+        }
+        List<ProductImageRole> resolved = new ArrayList<>(imageCount);
+        for (int i = 0; i < imageCount; i++) {
+            String raw = (rawRoles != null && i < rawRoles.size()) ? rawRoles.get(i) : null;
+            resolved.add(ProductImageRole.parseOrDefault(raw));
+        }
+        return resolved;
+    }
+
+    private Map<Integer, ProductImageRole> resolveExistingDetailImageRoles(
+            List<ProductImage> existingImages,
+            Set<Integer> deleteIds,
+            Map<Integer, String> requestedRoles
+    ) {
+        if (requestedRoles == null || requestedRoles.isEmpty()) {
+            return Map.of();
+        }
+        Set<Integer> validSecondaryIds = existingImages.stream()
+                .filter(img -> img.getDisplayOrder() > 0)
+                .map(ProductImage::getImageId)
+                .collect(Collectors.toSet());
+        Map<Integer, ProductImageRole> resolved = new LinkedHashMap<>();
+        for (Map.Entry<Integer, String> entry : requestedRoles.entrySet()) {
+            Integer imageId = entry.getKey();
+            if (imageId == null || !validSecondaryIds.contains(imageId)) {
+                throw new InvalidProductImageException("역할을 변경할 상세 이미지를 찾을 수 없거나 대표 이미지는 변경할 수 없습니다.");
+            }
+            ProductImageRole parsedRole = ProductImageRole.parseOrDefault(entry.getValue());
+            if (!deleteIds.contains(imageId)) {
+                resolved.put(imageId, parsedRole);
+            }
+        }
+        return resolved;
+    }
+
     private void updateDetailGallery(
             Product product,
             List<ProductImage> existingImages,
             Set<Integer> deleteIds,
-            List<String> newDetailUrls
+            List<String> newDetailUrls,
+            Map<Integer, ProductImageRole> roleUpdates,
+            List<ProductImageRole> newDetailRoles
     ) {
         List<ProductImage> toDelete = existingImages.stream()
                 .filter(img -> deleteIds.contains(img.getImageId()))
@@ -290,17 +364,27 @@ public class AdminProductService {
         int nextOrder = 1;
         List<ProductImage> toSave = new ArrayList<>();
         for (ProductImage existing : remainingSecondary) {
+            boolean changed = false;
             if (existing.getDisplayOrder() != nextOrder) {
                 existing.setDisplayOrder(nextOrder);
+                changed = true;
+            }
+            ProductImageRole nextRole = roleUpdates.get(existing.getImageId());
+            if (nextRole != null && existing.getImageRole() != nextRole) {
+                existing.setImageRole(nextRole);
+                changed = true;
+            }
+            if (changed) {
                 toSave.add(existing);
             }
             nextOrder++;
         }
-        for (String detailUrl : newDetailUrls) {
+        for (int index = 0; index < newDetailUrls.size(); index++) {
             ProductImage added = new ProductImage();
             added.setProduct(product);
-            added.setImageUrl(detailUrl);
+            added.setImageUrl(newDetailUrls.get(index));
             added.setDisplayOrder(nextOrder++);
+            added.setImageRole(index < newDetailRoles.size() ? newDetailRoles.get(index) : ProductImageRole.DEFAULT);
             toSave.add(added);
         }
         if (!toSave.isEmpty()) {
