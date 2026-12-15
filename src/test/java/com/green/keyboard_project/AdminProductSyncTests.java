@@ -322,4 +322,96 @@ class AdminProductSyncTests {
 
         verify(storage, never()).store(any());
     }
+
+    @Test
+    void supportsDetailImageRolesOnCreateAndUpdateWithoutReupload() throws Exception {
+        String createPayload = """
+                {
+                  "categoryId": "%s",
+                  "name": "역할 기반 키캡 테스트",
+                  "basePrice": 49000,
+                  "stockQuantity": 10,
+                  "detailImageRoles": ["DEFAULT", "MOUNTED_PREVIEW"]
+                }
+                """.formatted(subCategory.getCategoryId());
+
+        doReturn(
+                "http://localhost:8080/uploads/products/primary-role.jpg",
+                "http://localhost:8080/uploads/products/detail-default.jpg",
+                "http://localhost:8080/uploads/products/detail-mounted.jpg",
+                "http://localhost:8080/uploads/products/detail-added-mounted.jpg"
+        ).when(storage).store(any());
+
+        String createResponse = mvc.perform(MockMvcRequestBuilders.multipart("/api/admin/products")
+                        .file(new MockMultipartFile("product", "", MediaType.APPLICATION_JSON_VALUE,
+                                createPayload.getBytes(StandardCharsets.UTF_8)))
+                        .file(new MockMultipartFile("image", "primary.jpg", "image/jpeg", new byte[]{1}))
+                        .file(new MockMultipartFile("detailImages", "d1.jpg", "image/jpeg", new byte[]{1}))
+                        .file(new MockMultipartFile("detailImages", "d2.jpg", "image/jpeg", new byte[]{1}))
+                        .cookie(adminCookie))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.detailImages[0].imageRole").value("DEFAULT"))
+                .andExpect(jsonPath("$.data.detailImages[1].imageRole").value("MOUNTED_PREVIEW"))
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        int productId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(createResponse).path("data").path("productId").asInt();
+        int firstDetailId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(createResponse).path("data").path("detailImages").get(0).path("imageId").asInt();
+
+        // 파일 재업로드 없이 기존 상세 이미지(firstDetailId) 역할 변경 + 새 이미지 역할 지정 추가
+        String updatePayload = """
+                {
+                  "detailImageRoles": {"%d": "MOUNTED_PREVIEW"},
+                  "newDetailImageRoles": ["MOUNTED_PREVIEW"]
+                }
+                """.formatted(firstDetailId);
+
+        mvc.perform(MockMvcRequestBuilders.multipart("/api/admin/products/" + productId)
+                        .file(new MockMultipartFile("product", "", MediaType.APPLICATION_JSON_VALUE,
+                                updatePayload.getBytes(StandardCharsets.UTF_8)))
+                        .file(new MockMultipartFile("detailImages", "d3.jpg", "image/jpeg", new byte[]{1}))
+                        .with(req -> {
+                            req.setMethod("PATCH");
+                            return req;
+                        })
+                        .cookie(adminCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.detailImages[0].imageRole").value("MOUNTED_PREVIEW"))
+                .andExpect(jsonPath("$.data.detailImages[1].imageRole").value("MOUNTED_PREVIEW"))
+                .andExpect(jsonPath("$.data.detailImages[2].imageRole").value("MOUNTED_PREVIEW"));
+
+        var storefrontDto = productService.getProductById(productId);
+        assertThat(storefrontDto.getImages()).hasSize(4);
+        assertThat(storefrontDto.getImages().get(0).getImageRole()).isEqualTo("DEFAULT");
+        assertThat(storefrontDto.getImages().get(1).getImageRole()).isEqualTo("MOUNTED_PREVIEW");
+        assertThat(storefrontDto.getImages().get(2).getImageRole()).isEqualTo("MOUNTED_PREVIEW");
+        assertThat(storefrontDto.getImages().get(3).getImageRole()).isEqualTo("MOUNTED_PREVIEW");
+    }
+
+    @Test
+    void rejectsUnknownImageRoleBeforeStoringFile() throws Exception {
+        String invalidPayload = """
+                {
+                  "categoryId": "%s",
+                  "name": "잘못된 역할 테스트",
+                  "basePrice": 49000,
+                  "stockQuantity": 10,
+                  "detailImageRoles": ["UNKNOWN_ROLE"]
+                }
+                """.formatted(subCategory.getCategoryId());
+
+        mvc.perform(MockMvcRequestBuilders.multipart("/api/admin/products")
+                        .file(new MockMultipartFile("product", "", MediaType.APPLICATION_JSON_VALUE,
+                                invalidPayload.getBytes(StandardCharsets.UTF_8)))
+                        .file(new MockMultipartFile("image", "primary.jpg", "image/jpeg", new byte[]{1}))
+                        .file(new MockMultipartFile("detailImages", "d1.jpg", "image/jpeg", new byte[]{1}))
+                        .cookie(adminCookie))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("지원하지 않는 이미지 역할")));
+
+        verify(storage, never()).store(any());
+    }
 }

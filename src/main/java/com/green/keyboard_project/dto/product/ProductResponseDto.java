@@ -105,12 +105,18 @@ public class ProductResponseDto {
         private String id;
         private String url;
         private String alt;
+        private String imageRole;
+
+        public MediaDto(String id, String url, String alt) {
+            this(id, url, alt, "DEFAULT");
+        }
 
         @Builder
-        public MediaDto(String id, String url, String alt) {
+        public MediaDto(String id, String url, String alt, String imageRole) {
             this.id = id;
             this.url = url;
             this.alt = alt;
+            this.imageRole = (imageRole == null || imageRole.isBlank()) ? "DEFAULT" : imageRole;
         }
     }
 }

@@ -8,6 +8,7 @@ import com.green.keyboard_project.dto.product.ProductResponseDto;
 import com.green.keyboard_project.entity.Category;
 import com.green.keyboard_project.entity.Product;
 import com.green.keyboard_project.entity.ProductImage;
+import com.green.keyboard_project.entity.ProductImageRole;
 import com.green.keyboard_project.entity.ProductSpec;
 import com.green.keyboard_project.exceptions.ResourceNotFoundException;
 import com.green.keyboard_project.repository.CategoryRepository;
@@ -214,21 +215,32 @@ public class ProductService {
         if (!thumb.isBlank()) {
             orderedUrls.add(thumb);
         }
+        Map<String, ProductImage> detailEntityByUrl = new LinkedHashMap<>();
         if (galleryEntities != null) {
             for (ProductImage entity : galleryEntities) {
                 String url = entity.getImageUrl();
-                if (url != null && !url.isBlank() && !orderedUrls.contains(url)) {
-                    orderedUrls.add(url);
+                if (url != null && !url.isBlank()) {
+                    if (!orderedUrls.contains(url)) {
+                        orderedUrls.add(url);
+                    }
+                    if (entity.getDisplayOrder() > 0) {
+                        detailEntityByUrl.putIfAbsent(url, entity);
+                    }
                 }
             }
         }
 
         for (int i = 0; i < orderedUrls.size(); i++) {
             String url = orderedUrls.get(i);
+            ProductImage matchedDetail = (i == 0 && !thumb.isBlank()) ? null : detailEntityByUrl.get(url);
+            String imageRole = (matchedDetail != null && matchedDetail.getImageRole() != null)
+                    ? matchedDetail.getImageRole().name()
+                    : ProductImageRole.DEFAULT.name();
             images.add(ProductResponseDto.MediaDto.builder()
                     .id(p.getProductId() + "-" + i)
                     .url(url)
                     .alt(orderedUrls.size() == 1 ? p.getName() : p.getName() + " 이미지 " + (i + 1))
+                    .imageRole(imageRole)
                     .build());
             gallery.add(url);
         }
