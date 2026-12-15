@@ -112,7 +112,7 @@ public class ReviewService {
         if (!isReviewableTarget(orderItem)) {
             throw new InvalidStateException("커스텀 키보드(수동/자동 빌드) 상품은 리뷰를 작성할 수 없습니다. 단품 및 커스텀 키캡만 리뷰 작성이 가능합니다.");
         }
-        validateOrderEligibilityForReview(order);
+        validateOrderEligibilityForReview(order, orderItem);
 
         reviewRepository.findByOrderItem_OrderItemId(orderItem.getOrderItemId()).ifPresent(existing -> {
             if (existing.getDeletedAt() != null) {
@@ -333,7 +333,7 @@ public class ReviewService {
         Map<Integer, Review> reviewsByItemId = itemIds.isEmpty()
                 ? Map.of()
                 : reviewRepository.findByOrderItem_OrderItemIdIn(itemIds).stream()
-                        .collect(Collectors.toMap(r -> r.getOrderItem().getOrderItemId(), r -> r));
+                .collect(Collectors.toMap(r -> r.getOrderItem().getOrderItemId(), r -> r));
 
         List<Review> activeReviews = reviewsByItemId.values().stream()
                 .filter(r -> r.getDeletedAt() == null)
@@ -379,7 +379,7 @@ public class ReviewService {
                 continue;
             }
 
-            if (hasBlockingRefund) {
+            if (payment != null && isItemBlockedByRefund(payment.getPaymentId(), item)) {
                 itemStatuses.add(new ItemStatus(
                         item.getOrderItemId(), productId, item.getProductNameSnapshot(), thumbnailUrl,
                         customKeycap, false, EligibilityStatus.BLOCKED_BY_REFUND, false, null
@@ -444,7 +444,7 @@ public class ReviewService {
         Map<Integer, Review> reviewsByItemId = itemIds.isEmpty()
                 ? Map.of()
                 : reviewRepository.findByOrderItem_OrderItemIdIn(itemIds).stream()
-                        .collect(Collectors.toMap(r -> r.getOrderItem().getOrderItemId(), r -> r));
+                .collect(Collectors.toMap(r -> r.getOrderItem().getOrderItemId(), r -> r));
 
         List<OrderReviewSummaryResponse> summaries = new ArrayList<>(rows.size());
         for (Object[] row : rows) {
@@ -531,7 +531,7 @@ public class ReviewService {
         return user;
     }
 
-    private void validateOrderEligibilityForReview(Order order) {
+    private void validateOrderEligibilityForReview(Order order, OrderItem item) {
         if (order.getOrderStatus() != Order.OrderStatusType.CONFIRMED) {
             throw new InvalidStateException("구매 확정된 주문 상품만 리뷰를 작성할 수 있습니다.");
         }
@@ -546,9 +546,34 @@ public class ReviewService {
         if (payment.getPaymentStatus() != Payment.PaymentStatusType.PAID || payment.getCancelledAt() != null) {
             throw new InvalidStateException("결제 취소된 주문에는 리뷰를 작성할 수 없습니다.");
         }
-        if (hasBlockingRefund(payment.getPaymentId())) {
-            throw new InvalidStateException("취소·반품 또는 환불 이력이 있는 주문은 리뷰를 작성할 수 없습니다.");
+        if (isItemBlockedByRefund(payment.getPaymentId(), item)) {
+            throw new InvalidStateException("취소·반품 또는 환불 이력이 있는 상품은 리뷰를 작성할 수 없습니다.");
         }
+    }
+
+    private boolean isItemBlockedByRefund(int paymentId, OrderItem item) {
+        List<Refund> blockingRefunds = refundRepository.findByPayment_PaymentIdOrderByRequestedAtDesc(paymentId).stream()
+                .filter(refund -> isBlockingRefundStatus(refund.getStatus()))
+                .toList();
+        if (blockingRefunds.isEmpty()) {
+            return false;
+        }
+        if (blockingRefunds.stream().anyMatch(refund -> refund.getLines() == null || refund.getLines().isEmpty())) {
+            return true;
+        }
+        int refundedQty = blockingRefunds.stream()
+                .map(refund -> refund.getLines().get(item.getOrderItemId()))
+                .filter(java.util.Objects::nonNull)
+                .mapToInt(Refund.Line::getQuantity)
+                .sum();
+        return refundedQty >= item.getQuantity();
+    }
+
+    private static boolean isBlockingRefundStatus(Refund.RefundStatusType status) {
+        return status == Refund.RefundStatusType.REQUESTED
+                || status == Refund.RefundStatusType.PENDING_APPROVAL
+                || status == Refund.RefundStatusType.AWAITING_RETURN
+                || status == Refund.RefundStatusType.COMPLETED;
     }
 
     private boolean hasBlockingRefund(int paymentId) {
