@@ -32,7 +32,9 @@ public class MemberRequestExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> invalidInput(MethodArgumentNotValidException exception) {
         // 전체 검증 예외에는 거부된 입력값이 포함될 수 있으므로 필드명과 미리 정해진 문구만 반환합니다.
         String message = exception.getBindingResult().getFieldErrors().stream()
-                .map(error -> error.getField() + "은(는)" + error.getDefaultMessage() + "\n")
+                // @AssertTrue는 isXxx() 메서드 이름이 필드명으로 잡혀 내부 이름이 노출되므로 미리 정한 문구만 사용
+                .map(error -> ("AssertTrue".equals(error.getCode()) ? "" : error.getField() + "은(는)")
+                        + error.getDefaultMessage() + "\n")
                 .collect(Collectors.joining());
         return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(ApiResponse.fail(message));
     }
