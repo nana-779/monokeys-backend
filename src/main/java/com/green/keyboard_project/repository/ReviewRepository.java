@@ -126,7 +126,20 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
                               com.green.keyboard_project.entity.Refund$RefundStatusType.AWAITING_RETURN,
                               com.green.keyboard_project.entity.Refund$RefundStatusType.COMPLETED
                           )
+                          and rf.lines is empty
                     )
+                    and coalesce((
+                        select sum(l.quantity) from Refund rf
+                        join rf.lines l
+                        where rf.payment = pay
+                          and rf.status in (
+                              com.green.keyboard_project.entity.Refund$RefundStatusType.REQUESTED,
+                              com.green.keyboard_project.entity.Refund$RefundStatusType.PENDING_APPROVAL,
+                              com.green.keyboard_project.entity.Refund$RefundStatusType.AWAITING_RETURN,
+                              com.green.keyboard_project.entity.Refund$RefundStatusType.COMPLETED
+                          )
+                          and key(l) = oi.orderItemId
+                    ), 0) < oi.quantity
               )
               and not exists (
                   select 1 from Review r where r.orderItem = oi
@@ -159,4 +172,19 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
               )
             """)
     List<Integer> findPaymentIdsWithBlockingRefund(@Param("paymentIds") Collection<Integer> paymentIds);
+
+    @Query("""
+            select key(l), sum(l.quantity)
+            from Refund rf
+            join rf.lines l
+            where key(l) in :orderItemIds
+              and rf.status in (
+                    com.green.keyboard_project.entity.Refund$RefundStatusType.REQUESTED,
+                    com.green.keyboard_project.entity.Refund$RefundStatusType.PENDING_APPROVAL,
+                    com.green.keyboard_project.entity.Refund$RefundStatusType.AWAITING_RETURN,
+                    com.green.keyboard_project.entity.Refund$RefundStatusType.COMPLETED
+              )
+            group by key(l)
+            """)
+    List<Object[]> findRefundedQuantitiesByOrderItemIds(@Param("orderItemIds") Collection<Integer> orderItemIds);
 }
