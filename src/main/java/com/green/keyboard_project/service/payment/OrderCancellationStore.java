@@ -101,7 +101,7 @@ public class OrderCancellationStore {
         var active = history.stream().filter(row -> row.getRequestType() != null && activeRefund(row))
                 .map(row -> new ActiveRequest(row.getRefundId(), row.getRequestType(), row.getStatus(), selectedItems(row, orderItems)))
                 .toList();
-        var options = available == null ? List.<ReturnItem>of() : refundOptions(orderItems, history);
+        var options = refundOptions(orderItems, history);
         return view(order, latest, available, options, orderItems, active);
     }
 
@@ -236,7 +236,7 @@ public class OrderCancellationStore {
         if (history.stream().anyMatch(row -> !java.util.Objects.equals(row.getRefundId(), ignoredId)
                 && activeRefund(row)
                 && (type != RequestType.RETURN || row.getRequestType() != RequestType.RETURN
-                    || row.getLines().isEmpty()))) {
+                || row.getLines().isEmpty()))) {
             throw conflict("REFUND_IN_PROGRESS", "이미 진행 중인 취소 또는 반품 요청이 있습니다.");
         }
         int remaining = remainingBalance(payment.getPaidAmount(), history);

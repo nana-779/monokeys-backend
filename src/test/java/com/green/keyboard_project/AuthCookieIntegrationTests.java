@@ -157,7 +157,16 @@ class AuthCookieIntegrationTests {
   String email="long-password@example.com";signup(email);
   mvc.perform(post("/api/auth/login").contentType("application/json")
     .content("{\"email\":\""+email+"\",\"password\":\""+"a".repeat(73)+"\"}"))
-   .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+   .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false))
+   // @AssertTrue 메서드 이름(passwordLengthValid)이 응답에 붙지 않고 미리 정한 문구만 와야 함
+   .andExpect(jsonPath("$.message").value("비밀번호 길이를 확인해 주세요.\n"));
+ }
+ // 깨진 JSON 로그인 요청은 서버 오류(500)가 아니라 요청 오류(400)로 처리
+ @Test void rejectsMalformedLoginJsonWith400()throws Exception{
+  mvc.perform(post("/api/auth/login").contentType("application/json")
+    .content("{\"email\":\"broken@example.com\",\"password\":\"Wrong1234\""))
+   .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false))
+   .andExpect(jsonPath("$.message").value("요청 형식을 확인해 주세요."));
  }
  // 72바이트까지는 길이 검사를 통과해 일반 로그인 실패(401)로 처리
  @Test void acceptsLoginPasswordOf72BytesForAuthentication()throws Exception{

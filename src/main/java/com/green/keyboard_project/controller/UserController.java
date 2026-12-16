@@ -63,7 +63,7 @@ public class UserController {
             @Valid @ModelAttribute SignupEmailRequest request,
             HttpServletRequest httpRequest
     ) {
-        // 사용자에게 직접 받은 X-Forwarded-For 값은 믿지 않고, 실제 연결 IP를 사용 (이메일 인증 발송과 같은 방식)
+        // 요청 헤더를 직접 읽지 않고 getRemoteAddr()를 사용 (서버 설정이 신뢰 경로에서만 반영한 IP, 이메일 인증 발송과 같은 방식)
         emailCheckLimiter.acquire(httpRequest.getRemoteAddr());
         return ApiResponse.ok(
                 new EmailAvailabilityResponse(

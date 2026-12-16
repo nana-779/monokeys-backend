@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -64,6 +65,16 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.fail(e.getMessage()));
     }
 
+    // JSON 형식이 깨진 요청은 사용자 입력 오류이므로 400으로 응답
+    // (처리기가 없으면 Exception 처리기로 넘어가 500 + 스택트레이스 로그가 남음)
+    // 예외 메시지는 기록하지 않아 요청 본문 일부가 로그에 남지 않게 함
+    @ExceptionHandler (HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUnreadableBody(HttpMessageNotReadableException e) {
+        log.warn("요청 본문을 읽을 수 없음");
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.fail("요청 형식을 확인해 주세요."));
+    }
+
     // Validator가 입력 검증 과정에서 에러를 발견했을때
     // 뭐때문에 실패했는지 알려주기위해 resultMessage 출력
     @ExceptionHandler (MethodArgumentNotValidException.class)
@@ -76,8 +87,9 @@ public class GlobalExceptionHandler {
         String resultMessage = "";
         List<FieldError> errors = e.getBindingResult().getFieldErrors();
         for (FieldError error : errors) {
-            resultMessage = resultMessage + error.getField() + "은(는)" +
-                    error.getDefaultMessage() + "\n";
+            // @AssertTrue는 isXxx() 메서드 이름이 필드명으로 잡혀 내부 이름이 노출되므로 미리 정한 문구만 사용
+            String prefix = "AssertTrue".equals(error.getCode()) ? "" : error.getField() + "은(는)";
+            resultMessage = resultMessage + prefix + error.getDefaultMessage() + "\n";
         }
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.fail(resultMessage));
