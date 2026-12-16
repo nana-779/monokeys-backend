@@ -77,7 +77,7 @@ public class OrderCancellationStore {
 
     public record WorkflowView(Integer id, String orderNumber, RefundStatusType status, RequestType type,
                                int amount, String reason, ReturnReasonType returnReason, String rejectionReason,
-                               LocalDateTime requestedAt, RequestType availableType, List<ReturnItem> options, List<ReturnItem> selected, List<ActiveRequest> activeRequests) {}
+                               LocalDateTime requestedAt, RequestType availableType, List<ReturnItem> options, List<ReturnItem> selected, List<ActiveRequest> activeRequests, List<ActiveRequest> completedRequests) {}
 
     @Transactional(readOnly = true)
     public WorkflowView workflow(String orderNumber, Integer memberId) {
@@ -101,8 +101,11 @@ public class OrderCancellationStore {
         var active = history.stream().filter(row -> row.getRequestType() != null && activeRefund(row))
                 .map(row -> new ActiveRequest(row.getRefundId(), row.getRequestType(), row.getStatus(), selectedItems(row, orderItems)))
                 .toList();
+        var completed = history.stream().filter(row -> row.getRequestType() != null && row.getStatus() == RefundStatusType.COMPLETED)
+                .map(row -> new ActiveRequest(row.getRefundId(), row.getRequestType(), row.getStatus(), selectedItems(row, orderItems)))
+                .toList();
         var options = refundOptions(orderItems, history);
-        return view(order, latest, available, options, orderItems, active);
+        return view(order, latest, available, options, orderItems, active, completed);
     }
 
     @Transactional(readOnly = true)
@@ -326,15 +329,15 @@ public class OrderCancellationStore {
 
     private WorkflowView view(Order order, Refund row) {
         var orderItems = row == null || row.getLines().isEmpty() ? List.<OrderItem>of() : items.findByOrder(order);
-        return view(order, row, null, List.of(), orderItems, List.of());
+        return view(order, row, null, List.of(), orderItems, List.of(), List.of());
     }
 
     private WorkflowView view(Order order, Refund row, RequestType available, List<ReturnItem> options,
-                              List<OrderItem> orderItems, List<ActiveRequest> activeRequests) {
+                              List<OrderItem> orderItems, List<ActiveRequest> activeRequests, List<ActiveRequest> completedRequests) {
         if (options.isEmpty()) available = null;
-        if (row == null) return new WorkflowView(null, order.getOrderNumber(), null, null, 0, null, null, null, null, available, options, List.of(), activeRequests);
+        if (row == null) return new WorkflowView(null, order.getOrderNumber(), null, null, 0, null, null, null, null, available, options, List.of(), activeRequests, completedRequests);
         return new WorkflowView(row.getRefundId(), order.getOrderNumber(), row.getStatus(), row.getRequestType(),
-                row.getAmount(), row.getReason(), row.getReturnReasonType(), row.getRejectionReason(), row.getRequestedAt(), available, options, selectedItems(row, orderItems), activeRequests);
+                row.getAmount(), row.getReason(), row.getReturnReasonType(), row.getRejectionReason(), row.getRequestedAt(), available, options, selectedItems(row, orderItems), activeRequests, completedRequests);
     }
 
     private List<ReturnItem> selectedItems(Refund row, List<OrderItem> orderItems) {
