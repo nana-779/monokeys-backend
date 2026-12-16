@@ -124,6 +124,7 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
                               com.green.keyboard_project.entity.Refund$RefundStatusType.REQUESTED,
                               com.green.keyboard_project.entity.Refund$RefundStatusType.PENDING_APPROVAL,
                               com.green.keyboard_project.entity.Refund$RefundStatusType.AWAITING_RETURN,
+                              com.green.keyboard_project.entity.Refund$RefundStatusType.APPROVED,
                               com.green.keyboard_project.entity.Refund$RefundStatusType.COMPLETED
                           )
                           and rf.lines is empty
@@ -136,6 +137,7 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
                               com.green.keyboard_project.entity.Refund$RefundStatusType.REQUESTED,
                               com.green.keyboard_project.entity.Refund$RefundStatusType.PENDING_APPROVAL,
                               com.green.keyboard_project.entity.Refund$RefundStatusType.AWAITING_RETURN,
+                              com.green.keyboard_project.entity.Refund$RefundStatusType.APPROVED,
                               com.green.keyboard_project.entity.Refund$RefundStatusType.COMPLETED
                           )
                           and key(l) = oi.orderItemId
@@ -168,6 +170,7 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
                   com.green.keyboard_project.entity.Refund$RefundStatusType.REQUESTED,
                   com.green.keyboard_project.entity.Refund$RefundStatusType.PENDING_APPROVAL,
                   com.green.keyboard_project.entity.Refund$RefundStatusType.AWAITING_RETURN,
+                  com.green.keyboard_project.entity.Refund$RefundStatusType.APPROVED,
                   com.green.keyboard_project.entity.Refund$RefundStatusType.COMPLETED
               )
             """)
@@ -182,6 +185,7 @@ public interface ReviewRepository extends JpaRepository<Review, Integer> {
                     com.green.keyboard_project.entity.Refund$RefundStatusType.REQUESTED,
                     com.green.keyboard_project.entity.Refund$RefundStatusType.PENDING_APPROVAL,
                     com.green.keyboard_project.entity.Refund$RefundStatusType.AWAITING_RETURN,
+                    com.green.keyboard_project.entity.Refund$RefundStatusType.APPROVED,
                     com.green.keyboard_project.entity.Refund$RefundStatusType.COMPLETED
               )
             group by key(l)
