@@ -42,7 +42,7 @@ public class EmailVerificationController {
     @PostMapping("/send")
     public ResponseEntity<ApiResponse<EmailVerificationService.SendResult>> send(
             @Valid @RequestBody SignupEmailRequest body, HttpServletRequest request) {
-        // 직접 받은 X-Forwarded-For 값은 사용하지 않습니다. 연결 IP는 서블릿 컨테이너의 값을 사용합니다.
+        // 요청 헤더를 직접 읽지 않습니다. getRemoteAddr()는 서버 설정(forward-headers-strategy)이 신뢰 경로(ALB)에서 온 요청에만 반영한 사용자 IP입니다.
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(verification.send(body.email(), request.getRemoteAddr())));
     }

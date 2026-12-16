@@ -66,7 +66,7 @@ public class PasswordlessController {
     }
 
     // 로그인 요청: 회원 앱으로 승인 요청을 보내고, 화면에는 대기 토큰·인증번호·대기 시간을 줌
-    // 사용자 IP는 직접 받은 X-Forwarded-For 값을 믿지 않고 실제 연결 IP를 사용 (이메일 인증 발송과 같은 방식)
+    // 사용자 IP는 요청 헤더를 직접 읽지 않고 getRemoteAddr()를 사용 (서버 설정이 신뢰 경로에서만 반영한 IP, 이메일 인증 발송과 같은 방식)
     @PostMapping("/api/auth/passwordless/login")
     public ResponseEntity<ApiResponse<PasswordlessLoginResponse>> requestLogin(
             @Valid @RequestBody PasswordlessLoginRequest body, HttpServletRequest request) {
